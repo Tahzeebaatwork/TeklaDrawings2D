@@ -181,14 +181,18 @@ namespace TeklaExtractor
             return config;
         }
 
-        private static ContainerElement CreateNativeStyleTag(string text)
+        private static ContainerElement CreateNativeStyleTag(string text, DrawingColors color = DrawingColors.Red, bool boxed = false)
         {
             var ce = new ContainerElement();
             var te = new TextElement(text);
             te.Font.Name = "Arial Narrow";
             te.Font.Height = 1.8;
-            te.Font.Color = DrawingColors.Red;
+            te.Font.Color = color;
             ce.Add(te);
+            if (boxed)
+            {
+                ce.Frame = new Frame(FrameTypes.Rectangular, color);
+            }
             return ce;
         }
 
@@ -525,15 +529,13 @@ namespace TeklaExtractor
                 orderedTop[i].NewDistance = topBase + i * topPitch;
             }
 
-            // Bottom items ordered by category
-            var botGT100 = retainedSets.FirstOrDefault(x => x.Side == EdgeSide.Bottom && x.Feature == SemanticFeature.GroutTubeGT100);
-            var botGT686 = retainedSets.FirstOrDefault(x => x.Side == EdgeSide.Bottom && x.Feature == SemanticFeature.GroutTubeGT686);
+            // Bottom items ordered by category: multi-tube rows closest to wall, ordered by segment count
+            var botGroutTubes = retainedSets.Where(x => x.Side == EdgeSide.Bottom && (x.Feature == SemanticFeature.GroutTubeGT100 || x.Feature == SemanticFeature.GroutTubeGT686)).OrderByDescending(x => x.Segments.Count).ToList();
             var botUnknowns = retainedSets.Where(x => x.Side == EdgeSide.Bottom && x.Feature == SemanticFeature.Unknown).ToList();
             var botDoor = retainedSets.FirstOrDefault(x => x.Side == EdgeSide.Bottom && x.Feature == SemanticFeature.ProfileOpening);
 
             var orderedBot = new List<TunedSetInfo>();
-            if (botGT100 != null) orderedBot.Add(botGT100);
-            if (botGT686 != null) orderedBot.Add(botGT686);
+            orderedBot.AddRange(botGroutTubes);
             orderedBot.AddRange(botUnknowns);
             if (botDoor != null) orderedBot.Add(botDoor);
 
@@ -831,7 +833,7 @@ namespace TeklaExtractor
             {
                 topLifters.Set.Attributes.LeftUpperTag = new ContainerElement();
                 topLifters.Set.Attributes.LeftLowerTag = new ContainerElement();
-                topLifters.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[P-205]");
+                topLifters.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[P-205]", DrawingColors.Red, boxed: true);
                 topLifters.Set.Attributes.RightLowerTag = CreateNativeStyleTag("LIFTERS");
                 topLifters.Set.Modify();
                 Console.WriteLine("[LayoutTuner] Set Lifters row tag to '[P-205]' / 'LIFTERS' (matching Engineer standard).");
@@ -840,16 +842,34 @@ namespace TeklaExtractor
             {
                 topSP25.Set.Attributes.LeftUpperTag = new ContainerElement();
                 topSP25.Set.Attributes.LeftLowerTag = new ContainerElement();
-                topSP25.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[SP25-1067]");
+                topSP25.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[SP25-1067]", DrawingColors.Red, boxed: true);
                 topSP25.Set.Attributes.RightLowerTag = CreateNativeStyleTag("HARDWARE");
                 topSP25.Set.Modify();
                 Console.WriteLine("[LayoutTuner] Set SP25 row tag to '[SP25-1067]' / 'HARDWARE' (matching Engineer standard).");
+            }
+            if (topSP30 != null)
+            {
+                topSP30.Set.Attributes.LeftUpperTag = new ContainerElement();
+                topSP30.Set.Attributes.LeftLowerTag = new ContainerElement();
+                topSP30.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[SP30-1219]", DrawingColors.Red, boxed: true);
+                topSP30.Set.Attributes.RightLowerTag = CreateNativeStyleTag("HARDWARE");
+                topSP30.Set.Modify();
+                Console.WriteLine("[LayoutTuner] Set SP30 row tag to '[SP30-1219]' / 'HARDWARE' (matching Engineer standard).");
+            }
+            if (topP616 != null)
+            {
+                topP616.Set.Attributes.LeftUpperTag = new ContainerElement();
+                topP616.Set.Attributes.LeftLowerTag = new ContainerElement();
+                topP616.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[P-616]", DrawingColors.Red, boxed: true);
+                topP616.Set.Attributes.RightLowerTag = CreateNativeStyleTag("HARDWARE");
+                topP616.Set.Modify();
+                Console.WriteLine("[LayoutTuner] Set P-616 row tag to '[P-616]' / 'HARDWARE' (matching Engineer standard).");
             }
             if (topP300 != null)
             {
                 topP300.Set.Attributes.LeftUpperTag = new ContainerElement();
                 topP300.Set.Attributes.LeftLowerTag = new ContainerElement();
-                topP300.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[P-300]");
+                topP300.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[P-300]", DrawingColors.Red, boxed: true);
                 topP300.Set.Attributes.RightLowerTag = CreateNativeStyleTag("BRACING INSERT");
                 topP300.Set.Modify();
                 Console.WriteLine("[LayoutTuner] Set P-300 row tag to '[P-300]' / 'BRACING INSERT' (matching Engineer standard).");
@@ -858,27 +878,21 @@ namespace TeklaExtractor
             {
                 h.Set.Attributes.LeftUpperTag = new ContainerElement();
                 h.Set.Attributes.LeftLowerTag = new ContainerElement();
-                h.Set.Attributes.RightUpperTag = CreateNativeStyleTag("HOLE");
-                h.Set.Attributes.RightLowerTag = new ContainerElement();
+                h.Set.Attributes.RightUpperTag = CreateNativeStyleTag("PROFILE");
+                h.Set.Attributes.RightLowerTag = CreateNativeStyleTag("HOLE");
                 h.Set.Modify();
             }
-            if (botGT100 != null)
+            foreach (var gt in botGroutTubes)
             {
-                botGT100.Set.Attributes.LeftUpperTag = new ContainerElement();
-                botGT100.Set.Attributes.LeftLowerTag = new ContainerElement();
-                botGT100.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[GT100-1219]");
-                botGT100.Set.Attributes.RightLowerTag = CreateNativeStyleTag("HARDWARE");
-                botGT100.Set.Modify();
-                Console.WriteLine("[LayoutTuner] Set GT100-1219 row tag to '[GT100-1219]' / 'HARDWARE' (matching Engineer standard).");
-            }
-            if (botGT686 != null)
-            {
-                botGT686.Set.Attributes.LeftUpperTag = new ContainerElement();
-                botGT686.Set.Attributes.LeftLowerTag = new ContainerElement();
-                botGT686.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[GT100-686]");
-                botGT686.Set.Attributes.RightLowerTag = CreateNativeStyleTag("HARDWARE");
-                botGT686.Set.Modify();
-                Console.WriteLine("[LayoutTuner] Set GT100-686 row tag to '[GT100-686]' / 'HARDWARE' (matching Engineer standard).");
+                string tubeMark = gt.ModelPartNames.FirstOrDefault(n => n.IndexOf("GROUT", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("GT", StringComparison.OrdinalIgnoreCase) >= 0) ?? "GROUT TUBE";
+                string cleanMark = Regex.Match(tubeMark, @"(GT\d+-\d+|\d+Øx\d+|\bGT\d+\b)", RegexOptions.IgnoreCase).Value;
+                if (string.IsNullOrEmpty(cleanMark)) cleanMark = "GROUT TUBE";
+                gt.Set.Attributes.LeftUpperTag = new ContainerElement();
+                gt.Set.Attributes.LeftLowerTag = new ContainerElement();
+                gt.Set.Attributes.RightUpperTag = CreateNativeStyleTag("[" + cleanMark + "]", DrawingColors.Red, boxed: true);
+                gt.Set.Attributes.RightLowerTag = CreateNativeStyleTag("HARDWARE");
+                gt.Set.Modify();
+                Console.WriteLine($"[LayoutTuner] Set Grout Tube row tag to '[{cleanMark}]' / 'HARDWARE' (matching Engineer standard).");
             }
             if (botDoor != null)
             {
@@ -1188,8 +1202,7 @@ namespace TeklaExtractor
             bool hasEdgeInsert = info.ModelPartNames.Any(n => n.IndexOf("EDGE", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("EDGE INSERT", StringComparison.OrdinalIgnoreCase) >= 0);
             bool hasSpliceSP25 = info.ModelPartNames.Any(n => Regex.IsMatch(n, @"\bSP25\b", RegexOptions.IgnoreCase));
             bool hasSpliceSP30 = info.ModelPartNames.Any(n => Regex.IsMatch(n, @"\b(SP30|30M)\b", RegexOptions.IgnoreCase));
-            bool hasGroutTube100 = info.ModelPartNames.Any(n => Regex.IsMatch(n, @"\b(100Ø|100O|GT100)\b", RegexOptions.IgnoreCase));
-            bool hasGroutTube686 = info.ModelPartNames.Any(n => Regex.IsMatch(n, @"\b(686|GT100-686)\b", RegexOptions.IgnoreCase));
+            bool hasGroutTube = info.ModelPartNames.Any(n => Regex.IsMatch(n, @"\b(100Ø|100O|GT|GROUT\s*TUBE)\b", RegexOptions.IgnoreCase));
             bool hasLifters = info.ModelPartNames.Any(n => Regex.IsMatch(n, @"\b(ANCHOR|LIFTER|P-?205)\b", RegexOptions.IgnoreCase))
                 || info.TagText.IndexOf("LIFTER", StringComparison.OrdinalIgnoreCase) >= 0
                 || (info.Side == EdgeSide.Top && info.Segments.Count == 3 && ((info.Segments[0] > 600 && info.Segments[0] < 850) && (info.Segments[2] > 600 && info.Segments[2] < 850)));
@@ -1240,8 +1253,7 @@ namespace TeklaExtractor
             else if (hasEdgeInsert) info.Feature = SemanticFeature.EdgeInsertP300;
             else if (hasSpliceSP25) info.Feature = SemanticFeature.SpliceSP25;
             else if (hasSpliceSP30) info.Feature = SemanticFeature.SpliceSP30;
-            else if (hasGroutTube686) info.Feature = SemanticFeature.GroutTubeGT686;
-            else if (hasGroutTube100) info.Feature = SemanticFeature.GroutTubeGT100;
+            else if (hasGroutTube) info.Feature = SemanticFeature.GroutTubeGT100;
             else if (hasLifters) info.Feature = SemanticFeature.LiftersP205;
             else if (info.IsOverall || info.TagText.IndexOf("OVERALL", StringComparison.OrdinalIgnoreCase) >= 0)
             {
