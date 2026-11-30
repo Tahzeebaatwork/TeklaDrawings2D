@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rule name="SP_DIM_RULE_Openings" xsi:noNamespaceSchemaLocation="DimRule.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <selection type="Holes"></selection>
+  <position>
+    <selectionArea>Whole</selectionArea>
+    <placing>Left</placing>
+    <placing>Above</placing>
+    <edgeShapeVisbleFaceType>All</edgeShapeVisbleFaceType>
+    <linkingTopLeft>true</linkingTopLeft>
+    <linkingTopRight>false</linkingTopRight>
+    <linkingBottomLeft>false</linkingBottomLeft>
+    <linkingBottomRight>false</linkingBottomRight>
+    <orientation>Global</orientation>
+  </position>
+  <settings>
+    <startPointHorizontal>Left</startPointHorizontal>
+    <startPointVertical>Bottom</startPointVertical>
+    <verticalEqualsHorizontal>true</verticalEqualsHorizontal>
+    <closeLinesHorizontal>true</closeLinesHorizontal>
+    <dimensionToHorizontal>Both</dimensionToHorizontal>
+    <roundHolesHorizontal>Center</roundHolesHorizontal>
+    <sameDimensionOnAllSides>false</sameDimensionOnAllSides>
+    <dimPropertiesHorizontal>SP_CU_DIMProp_Openings</dimPropertiesHorizontal>
+    <dimPropertiesBottom>SP_CU_DIMProp_Openings</dimPropertiesBottom>
+    <dimPropertiesLeft>standard</dimPropertiesLeft>
+    <dimPropertiesRight>SP_CU_DIMProp_Openings</dimPropertiesRight>
+    <dimPropertiesTop>SP_CU_DIMProp_Openings</dimPropertiesTop>
+    <dimensionType>Straight</dimensionType>
+    <measureFrom>CastUnitAssembly</measureFrom>
+    <dimensionAlsoFromGrid>false</dimensionAlsoFromGrid>
+    <castUnitAssemblyOption>OnlyConcreteSteelParts</castUnitAssemblyOption>
+    <measureObject>0</measureObject>
+    <combine>HolesAll</combine>
+    <minDistanceToCreate>0.00</minDistanceToCreate>
+    <minHolesToDim>0.00</minHolesToDim>
+  </settings>
+</rule>

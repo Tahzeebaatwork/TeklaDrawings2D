@@ -1,0 +1,94 @@
+{
+  "description": "Hardware side routing learned from the 48 FOR_FABRICATION PDFs. Maps ASSEMBLY_POS / PART_POS prefix to primary edge side.",
+  "routing": {
+    "P-205": {
+      "primarySide": "TOP",
+      "count": 28,
+      "confidence": 1.0,
+      "allowSideLink": false,
+      "notes": "Lifters strictly Top edge"
+    },
+    "P-300": {
+      "primarySide": "TOP",
+      "count": 70,
+      "confidence": 0.914,
+      "allowSideLink": true,
+      "notes": "Bracing inserts primarily Top edge, side link on Left/Right"
+    },
+    "P-616": {
+      "primarySide": "TOP",
+      "count": 4,
+      "confidence": 0.75,
+      "allowSideLink": true,
+      "notes": "Top plates primarily Top edge, side link on Right"
+    },
+    "P-602": {
+      "primarySide": "TOP",
+      "count": 8,
+      "confidence": 1.0,
+      "allowSideLink": false,
+      "notes": "Top splices strictly Top edge"
+    },
+    "SP15": {
+      "primarySide": "TOP",
+      "count": 16,
+      "confidence": 0.75,
+      "allowSideLink": true,
+      "notes": "Williams splices Top edge, side link on Left"
+    },
+    "SP25": {
+      "primarySide": "TOP",
+      "count": 29,
+      "confidence": 0.828,
+      "allowSideLink": true,
+      "notes": "Williams splices Top edge, side link on Left/Right"
+    },
+    "SP30": {
+      "primarySide": "TOP",
+      "count": 6,
+      "confidence": 0.833,
+      "allowSideLink": true,
+      "notes": "Williams splices Top edge, side link on Right"
+    },
+    "GT76": {
+      "primarySide": "TOP",
+      "count": 8,
+      "confidence": 0.875,
+      "allowSideLink": true,
+      "notes": "76mm Grout tubes Top edge, side link on Left/Right"
+    },
+    "GT75": {
+      "primarySide": "BOTTOM",
+      "count": 12,
+      "confidence": 1.0,
+      "allowSideLink": false,
+      "notes": "75mm Grout tubes strictly Bottom edge"
+    },
+    "GT100": {
+      "primarySide": "BOTTOM",
+      "count": 44,
+      "confidence": 0.932,
+      "allowSideLink": false,
+      "notes": "100mm Grout tubes strictly Bottom edge"
+    },
+    "EB-S-PL": {
+      "primarySide": "BOTTOM",
+      "count": 11,
+      "confidence": 1.0,
+      "allowSideLink": true,
+      "notes": "Electrical conduit Bottom edge, side elevation column on Right"
+    },
+    "ESBPL": {
+      "primarySide": "BOTTOM",
+      "count": 11,
+      "confidence": 1.0,
+      "allowSideLink": false,
+      "notes": "Electrical conduit strictly Bottom edge"
+    }
+  },
+  "default": {
+    "primarySide": "TOP",
+    "confidence": 0.5,
+    "action": "WARN"
+  }
+}

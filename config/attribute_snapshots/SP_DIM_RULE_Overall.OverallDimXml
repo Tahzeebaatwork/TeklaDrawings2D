@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rule name="SP_DIM_RULE_Overall" xsi:noNamespaceSchemaLocation="DimRule.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <selection type="OverallDimensions"></selection>
+  <position>
+    <selectionArea>Whole</selectionArea>
+    <placing>Left</placing>
+    <placing>Right</placing>
+    <placing>Above</placing>
+    <placing>Below</placing>
+    <linkingTopLeft>true</linkingTopLeft>
+    <linkingTopRight>false</linkingTopRight>
+    <linkingBottomLeft>false</linkingBottomLeft>
+    <linkingBottomRight>false</linkingBottomRight>
+    <orientation>Global</orientation>
+  </position>
+  <settings>
+    <startPointHorizontal>Left</startPointHorizontal>
+    <startPointVertical>Bottom</startPointVertical>
+    <verticalEqualsHorizontal>true</verticalEqualsHorizontal>
+    <sameDimensionOnAllSides>false</sameDimensionOnAllSides>
+    <dimPropertiesHorizontal>SP_CU_DIMProp_OVERALL</dimPropertiesHorizontal>
+    <dimPropertiesBottom>SP_CU_DIMProp_OVERALL</dimPropertiesBottom>
+    <dimPropertiesLeft>SP_CU_DIMProp_OVERALL</dimPropertiesLeft>
+    <dimPropertiesRight>SP_CU_DIMProp_OVERALL</dimPropertiesRight>
+    <dimPropertiesTop>SP_CU_DIMProp_OVERALL</dimPropertiesTop>
+    <dimensionType>Straight</dimensionType>
+    <measureFrom>CastUnitAssembly</measureFrom>
+    <castUnitAssemblyOption>OnlyConcreteSteelParts</castUnitAssemblyOption>
+    <measureObject>0</measureObject>
+    <combine>ObjectsAll</combine>
+    <minDistanceToCreate>24.00</minDistanceToCreate>
+  </settings>
+</rule>

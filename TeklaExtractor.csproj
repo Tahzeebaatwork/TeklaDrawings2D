@@ -16,6 +16,7 @@
     <!-- IMPORTANT for Tekla + dynamic support -->
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
+    <StartupObject>TeklaExtractor.Program</StartupObject>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
   </PropertyGroup>

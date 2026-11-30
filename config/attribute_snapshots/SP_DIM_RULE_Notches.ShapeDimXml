@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rule name="SP_DIM_RULE_Notches" xsi:noNamespaceSchemaLocation="DimRule.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <selection type="EdgeShape"></selection>
+  <position>
+    <selectionArea>Whole</selectionArea>
+    <placing>Left</placing>
+    <placing>Right</placing>
+    <placing>Below</placing>
+    <linkingTopLeft>false</linkingTopLeft>
+    <linkingTopRight>false</linkingTopRight>
+    <linkingBottomLeft>false</linkingBottomLeft>
+    <linkingBottomRight>false</linkingBottomRight>
+    <orientation>Local</orientation>
+    <bevelAngle>false</bevelAngle>
+    <skewSection>300.00</skewSection>
+  </position>
+  <settings>
+    <startPointHorizontal>Left</startPointHorizontal>
+    <startPointVertical>Bottom</startPointVertical>
+    <verticalEqualsHorizontal>true</verticalEqualsHorizontal>
+    <closeLinesHorizontal>true</closeLinesHorizontal>
+    <dimensionToHorizontal>Both</dimensionToHorizontal>
+    <sameDimensionOnAllSides>false</sameDimensionOnAllSides>
+    <dimPropertiesHorizontal>SP_CU_DIMProp_Openings</dimPropertiesHorizontal>
+    <dimPropertiesBottom>SP_CU_DIMProp_Openings</dimPropertiesBottom>
+    <dimPropertiesLeft>standard</dimPropertiesLeft>
+    <dimPropertiesRight>SP_CU_DIMProp_Openings</dimPropertiesRight>
+    <dimPropertiesTop>standard</dimPropertiesTop>
+    <dimensionType>Straight</dimensionType>
+    <measureFrom>CastUnitAssembly</measureFrom>
+    <castUnitAssemblyOption>OnlyConcreteSteelParts</castUnitAssemblyOption>
+    <dimensionAlsoFromGrid>false</dimensionAlsoFromGrid>
+    <measureObject>0</measureObject>
+    <combine>ObjectsAll</combine>
+    <minDistanceToCreate>0.00</minDistanceToCreate>
+  </settings>
+</rule>

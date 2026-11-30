@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rule name="SP_DIM_RULE_hardware" xsi:noNamespaceSchemaLocation="DimRule.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <selection type="Filter">
+    <filterName>SPWALL_CASTIN_HARDWARE</filterName>
+  </selection>
+  <position>
+    <selectionArea>Whole</selectionArea>
+    <placing>Above</placing>
+    <placing>Below</placing>
+    <linkingTopLeft>true</linkingTopLeft>
+    <linkingTopRight>true</linkingTopRight>
+    <linkingBottomLeft>true</linkingBottomLeft>
+    <linkingBottomRight>true</linkingBottomRight>
+    <orientation>Global</orientation>
+    <bevelAngle>false</bevelAngle>
+  </position>
+  <settings>
+    <startPointHorizontal>Left</startPointHorizontal>
+    <startPointVertical>Bottom</startPointVertical>
+    <verticalEqualsHorizontal>true</verticalEqualsHorizontal>
+    <closeLinesHorizontal>true</closeLinesHorizontal>
+    <dimensionToHorizontal>Middle</dimensionToHorizontal>
+    <sameDimensionOnAllSides>false</sameDimensionOnAllSides>
+    <dimPropertiesHorizontal>SP_CU_DIMProp_Hardware</dimPropertiesHorizontal>
+    <dimPropertiesBottom>SP_CU_DIMProp_Hardware</dimPropertiesBottom>
+    <dimPropertiesLeft>SP_CU_DIMProp_NoTags</dimPropertiesLeft>
+    <dimPropertiesRight>SP_CU_DIMProp_NoTags</dimPropertiesRight>
+    <dimPropertiesTop>SP_CU_DIMProp_Hardware</dimPropertiesTop>
+    <dimensionType>Straight</dimensionType>
+    <measureFrom>CastUnitAssembly</measureFrom>
+    <castUnitAssemblyOption>OnlyConcreteSteelParts</castUnitAssemblyOption>
+    <measureObject>0</measureObject>
+    <combine>ObjectsName</combine>
+    <combineXY>true</combineXY>
+    <combineZ>true</combineZ>
+    <combineTolerance>500.00</combineTolerance>
+    <preferredCombiningDirection>AxisX</preferredCombiningDirection>
+    <minDistanceToCreate>38.00</minDistanceToCreate>
+    <componentObjects>AsSecondaryObjects</componentObjects>
+  </settings>
+</rule>

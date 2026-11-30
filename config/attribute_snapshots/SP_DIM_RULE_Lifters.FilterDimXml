@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rule name="SP_DIM_RULE_Lifters" xsi:noNamespaceSchemaLocation="DimRule.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <selection type="Filter">
+    <filterName>SP_Lifters</filterName>
+  </selection>
+  <position>
+    <selectionArea>Whole</selectionArea>
+    <placing>Left</placing>
+    <placing>Right</placing>
+    <placing>Above</placing>
+    <placing>Below</placing>
+    <edgeShapeVisbleFaceType>All</edgeShapeVisbleFaceType>
+    <linkingTopLeft>true</linkingTopLeft>
+    <linkingTopRight>true</linkingTopRight>
+    <linkingBottomLeft>true</linkingBottomLeft>
+    <linkingBottomRight>true</linkingBottomRight>
+    <dimensionInside>false</dimensionInside>
+    <orientation>Global</orientation>
+    <bevelAngle>false</bevelAngle>
+  </position>
+  <settings>
+    <startPointHorizontal>Left</startPointHorizontal>
+    <startPointVertical>Bottom</startPointVertical>
+    <verticalEqualsHorizontal>true</verticalEqualsHorizontal>
+    <closeLinesHorizontal>true</closeLinesHorizontal>
+    <dimensionToHorizontal>Middle</dimensionToHorizontal>
+    <sameDimensionOnAllSides>false</sameDimensionOnAllSides>
+    <dimPropertiesHorizontal>SP_CU_DIMProps_Lifters</dimPropertiesHorizontal>
+    <dimPropertiesBottom>SP_CU_DIMProp_Lifters</dimPropertiesBottom>
+    <dimPropertiesLeft>SP_CU_DIMProp_NoTags</dimPropertiesLeft>
+    <dimPropertiesRight>SP_CU_DIMProp_NoTags</dimPropertiesRight>
+    <dimPropertiesTop>SP_CU_DIMProp_Lifters</dimPropertiesTop>
+    <dimensionType>Straight</dimensionType>
+    <measureFrom>CastUnitAssembly</measureFrom>
+    <castUnitAssemblyOption>OnlyConcreteSteelParts</castUnitAssemblyOption>
+    <measureObject>0</measureObject>
+    <combine>ObjectsName</combine>
+    <minDistanceToCreate>38.00</minDistanceToCreate>
+    <componentObjects>AsSecondaryObjects</componentObjects>
+  </settings>
+</rule>

@@ -1,0 +1,19 @@
+{
+  "description": "Tag lower and upper text mapping. Lower text uses engineer labels (HARDWARE / BRACING INSERT / LIFTERS / CNDT (T)) pending user decision on BOM descriptions.",
+  "prefixMap": {
+    "P-205": { "upper": "P-205", "lower": "LIFTERS", "boxed": true },
+    "P-300": { "upper": "P-300", "lower": "BRACING INSERT", "boxed": true },
+    "P-616": { "upper": "P-616", "lower": "HARDWARE", "boxed": true },
+    "P-602": { "upper": "P-602", "lower": "HARDWARE", "boxed": true },
+    "SP15":  { "upper": "SP15-457", "lower": "HARDWARE", "boxed": true },
+    "SP25":  { "upper": "SP25-1067", "lower": "HARDWARE", "boxed": true },
+    "SP30":  { "upper": "SP30-1219", "lower": "HARDWARE", "boxed": true },
+    "GT75":  { "upper": "GT75-1219", "lower": "HARDWARE", "boxed": true },
+    "GT76":  { "upper": "GT76-254", "lower": "HARDWARE", "boxed": true },
+    "GT78":  { "upper": "GT76-254", "lower": "HARDWARE", "boxed": true },
+    "GT100": { "upper": "GT100-1219", "lower": "HARDWARE", "boxed": true },
+    "EB-S-PL": { "upper": "EB-S-PL (B)", "lower": "CNDT (T)", "boxed": true },
+    "ESBPL": { "upper": "EB-S-PL (B)", "lower": "CNDT (T)", "boxed": true }
+  },
+  "default": { "lower": "HARDWARE", "boxed": true }
+}

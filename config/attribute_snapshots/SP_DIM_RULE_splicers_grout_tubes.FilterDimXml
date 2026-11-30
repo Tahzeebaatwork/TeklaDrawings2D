@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rule name="SP_DIM_RULE_splicers_grout_tubes" xsi:noNamespaceSchemaLocation="DimRule.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <selection type="Filter">
+    <filterName>SPCU_SPLICER_GROUT_TUBE</filterName>
+  </selection>
+  <position>
+    <selectionArea>Whole</selectionArea>
+    <placing>Above</placing>
+    <placing>Below</placing>
+    <edgeShapeVisbleFaceType>All</edgeShapeVisbleFaceType>
+    <linkingTopLeft>false</linkingTopLeft>
+    <linkingTopRight>false</linkingTopRight>
+    <linkingBottomLeft>false</linkingBottomLeft>
+    <linkingBottomRight>false</linkingBottomRight>
+    <dimensionInside>false</dimensionInside>
+    <orientation>Global</orientation>
+    <bevelAngle>false</bevelAngle>
+  </position>
+  <settings>
+    <startPointHorizontal>Left</startPointHorizontal>
+    <startPointVertical>Bottom</startPointVertical>
+    <verticalEqualsHorizontal>true</verticalEqualsHorizontal>
+    <closeLinesHorizontal>true</closeLinesHorizontal>
+    <dimensionToHorizontal>Middle</dimensionToHorizontal>
+    <sameDimensionOnAllSides>false</sameDimensionOnAllSides>
+    <dimPropertiesHorizontal>SP_CU_DIMProp_Hardware</dimPropertiesHorizontal>
+    <dimPropertiesBottom>SP_CU_DIMProp_Hardware</dimPropertiesBottom>
+    <dimPropertiesLeft>SP_CU_DIMProp_NoTags</dimPropertiesLeft>
+    <dimPropertiesRight>SP_CU_DIMProp_NoTags</dimPropertiesRight>
+    <dimPropertiesTop>SP_CU_DIMProp_Hardware</dimPropertiesTop>
+    <dimensionType>Straight</dimensionType>
+    <measureFrom>CastUnitAssembly</measureFrom>
+    <dimensionAlsoFromGrid>false</dimensionAlsoFromGrid>
+    <castUnitAssemblyOption>OnlyConcreteSteelParts</castUnitAssemblyOption>
+    <measureObject>0</measureObject>
+    <combine>ObjectsName</combine>
+    <combineXY>true</combineXY>
+    <combineZ>true</combineZ>
+    <combineTolerance>500.00</combineTolerance>
+    <preferredCombiningDirection>AxisX</preferredCombiningDirection>
+    <minDistanceToCreate>1.00</minDistanceToCreate>
+    <componentObjects>AsSecondaryObjects</componentObjects>
+  </settings>
+</rule>

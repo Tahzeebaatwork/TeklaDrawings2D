@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rule name="SP_DIM_RULE_Recesses" xsi:noNamespaceSchemaLocation="DimRule.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <selection type="Recesses"></selection>
+  <position>
+    <selectionArea>Whole</selectionArea>
+    <placing>Left</placing>
+    <placing>Right</placing>
+    <placing>Above</placing>
+    <edgeShapeVisbleFaceType>All</edgeShapeVisbleFaceType>
+    <linkingTopLeft>true</linkingTopLeft>
+    <linkingTopRight>true</linkingTopRight>
+    <linkingBottomLeft>true</linkingBottomLeft>
+    <linkingBottomRight>true</linkingBottomRight>
+    <orientation>Global</orientation>
+  </position>
+  <settings>
+    <startPointHorizontal>Left</startPointHorizontal>
+    <startPointVertical>Bottom</startPointVertical>
+    <verticalEqualsHorizontal>true</verticalEqualsHorizontal>
+    <closeLinesHorizontal>true</closeLinesHorizontal>
+    <dimensionToHorizontal>Both</dimensionToHorizontal>
+    <roundHolesHorizontal>Diameter</roundHolesHorizontal>
+    <sameDimensionOnAllSides>true</sameDimensionOnAllSides>
+    <dimPropertiesHorizontal>SP_CU_DIMProp_Recesses</dimPropertiesHorizontal>
+    <dimPropertiesBottom>standard</dimPropertiesBottom>
+    <dimPropertiesLeft>standard</dimPropertiesLeft>
+    <dimPropertiesRight>standard</dimPropertiesRight>
+    <dimPropertiesTop>standard</dimPropertiesTop>
+    <dimensionType>Straight</dimensionType>
+    <measureFrom>CastUnitAssembly</measureFrom>
+    <dimensionAlsoFromGrid>false</dimensionAlsoFromGrid>
+    <castUnitAssemblyOption>OnlyConcreteSteelParts</castUnitAssemblyOption>
+    <measureObject>0</measureObject>
+    <combine>HolesAll</combine>
+    <combineXY>true</combineXY>
+    <combineZ>false</combineZ>
+    <combineTolerance>50.00</combineTolerance>
+    <preferredCombiningDirection>AxisX</preferredCombiningDirection>
+    <minDistanceToCreate>0.00</minDistanceToCreate>
+    <minHolesToDim>0.00</minHolesToDim>
+  </settings>
+</rule>
