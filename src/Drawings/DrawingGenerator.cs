@@ -310,6 +310,9 @@ namespace TeklaExtractor.Services
             return path;
         }
 
+        /// <summary>Print the page exactly as checked. UpdateDrawing can change a page after its check.</summary>
+        public bool SkipUpdateBeforePrint { get; set; }
+
         /// <summary>
         /// Exports a single drawing to PDF via DrawingHandler.PrintDrawing
         /// and DPMPrinterAttributes (Tekla 2026).
@@ -332,7 +335,7 @@ namespace TeklaExtractor.Services
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(dwgPath) ?? ".");
-                try { _drawingHandler.UpdateDrawing(drawing); } catch { }
+                try { if (!SkipUpdateBeforePrint) _drawingHandler.UpdateDrawing(drawing); } catch { }
 
                 foreach (var printer in _dwgPrinter != null ? new[] { _dwgPrinter } : DwgPrinterNames)
                 {
@@ -437,7 +440,7 @@ namespace TeklaExtractor.Services
                         PrintToMultipleSheet = DotPrintToMultipleSheet.Off,
                         PrinterName = string.IsNullOrWhiteSpace(printerName) ? "TS PDF Writer" : printerName,
                     };
-                    try { _drawingHandler.UpdateDrawing(drawing); } catch { }
+                    try { if (!SkipUpdateBeforePrint) _drawingHandler.UpdateDrawing(drawing); } catch { }
                     bool openedPdf = false;
                     try { openedPdf = _drawingHandler.SetActiveDrawing(drawing, false); } catch { }
                     if (!openedPdf)
@@ -461,7 +464,7 @@ namespace TeklaExtractor.Services
                     PrinterInstance = printerName,
                 };
 
-                try { _drawingHandler.UpdateDrawing(drawing); }
+                try { if (!SkipUpdateBeforePrint) _drawingHandler.UpdateDrawing(drawing); }
                 catch { /* numbering-stale drawings may still print after update */ }
 
                 bool opened = false;

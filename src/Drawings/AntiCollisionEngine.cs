@@ -120,7 +120,22 @@ namespace TeklaExtractor.Services
 					if (side < 0) front = true;
 					else if (side > 0) back = true;
 				}
-				string mark = kv.Key + (front && back ? " T. & B." : "");
+				int totalBarsInMark = 0;
+				foreach (var m in kv.Value)
+				{
+					try { totalBarsInMark += m.GetNumberOfRebars(); } catch { }
+				}
+				string mark;
+				if (kv.Key.StartsWith("RB", StringComparison.OrdinalIgnoreCase))
+				{
+					if (front && back) mark = kv.Key + "\nT. & B.";
+					else if (totalBarsInMark > 1) mark = $"x  , {totalBarsInMark} x\n" + kv.Key;
+					else mark = kv.Key + " x 1";
+				}
+				else
+				{
+					mark = kv.Key + (front && back ? " T. & B." : (totalBarsInMark > 1 ? $" x {totalBarsInMark}" : ""));
+				}
 
 				Point anchor = ToView(view, g.StartPoint) ?? new Point(20, 20, 0);
 				int bars = 0;
@@ -129,15 +144,19 @@ namespace TeklaExtractor.Services
 				if (bars >= 2 && spacing >= 1.0)
 				{
 					int gaps = bars - 1;
+					double totalMm = Math.Round(gaps * spacing);
+					string totalStr = totalMm >= 1000.0
+						? $"{((int)totalMm / 1000)} {((int)totalMm % 1000):000}"
+						: totalMm.ToString("0", CultureInfo.InvariantCulture);
 					string spacingText = gaps.ToString(CultureInfo.InvariantCulture)
 						+ "@" + spacing.ToString("0", CultureInfo.InvariantCulture)
-						+ "=" + (gaps * spacing).ToString("0", CultureInfo.InvariantCulture);
+						+ "=" + totalStr;
 					var spacingAt = Place(view, anchor, spacingText, scale, new Vector(0, 1, 0));
-					InsertText(view, spacingAt.At, spacingText);
+					InsertRebarCallout(view, g, spacingAt.At, spacingText);
 				}
 				Point markAt = new Point(anchor.X, anchor.Y - GapPaperMm * (scale < 1 ? 1 : scale), 0);
 				var markPlace = Place(view, markAt, mark, scale, new Vector(0, -1, 0));
-				InsertText(view, markPlace.At, mark);
+				InsertRebarCallout(view, g, markPlace.At, mark);
 				placed++;
 			}
 			Console.WriteLine("[Collision] rebar callouts placed=" + placed.ToString(CultureInfo.InvariantCulture)
@@ -265,6 +284,33 @@ namespace TeklaExtractor.Services
 			{
 				return global;
 			}
+		}
+
+		private static void InsertRebarCallout(View view, TSModel.RebarGroup modelBar, Point at, string text)
+		{
+			// Try creating native associative Tekla Mark linked to rebar
+			try
+			{
+				if (view != null && modelBar != null)
+				{
+					var dobjs = view.GetObjects(new Type[] { typeof(ReinforcementBase) });
+					while (dobjs != null && dobjs.MoveNext())
+					{
+						if (dobjs.Current is ReinforcementBase dr && dr.ModelIdentifier != null
+							&& dr.ModelIdentifier.ID == modelBar.Identifier.ID)
+						{
+							var rm = new Mark(dr);
+							rm.Attributes.Frame.Type = FrameTypes.None;
+							rm.InsertionPoint = at;
+							if (rm.Insert()) return;
+						}
+					}
+				}
+			}
+			catch { }
+
+			// Fallback with exact text formatting
+			InsertText(view, at, text);
 		}
 
 		private static void InsertText(View view, Point at, string text)

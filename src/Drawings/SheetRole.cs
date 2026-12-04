@@ -7,22 +7,27 @@ namespace TeklaExtractor.Services
     /// <summary>
     /// Single map from Document Manager mark/name → sheet role.
     /// Used by macros, Fit/Clean dispatch, PDF naming, and booklet collate.
-    /// Base pack is 4 roles; Overflow is 5–6 only when bbox check fails.
+    /// Booklet = Hardware, [HardwareDetail], Placing, [Sections], BBS (see <see cref="BookletPlan"/>).
+    /// Overflow is a legacy extra middle page.
     /// </summary>
     public enum SheetRole
     {
         Unknown = 0,
         Hardware = 1,
-        Sections = 2,
-        Placing = 3,
+        Placing = 2,
+        Sections = 3,
         BbsTable = 4,
         Overflow = 5,
+        /// <summary>Hardware 3D / sections / details / plan when they do not fit beside the hardware elevation (W10-47 page 2).</summary>
+        HardwareDetail = 6,
     }
 
     public static class SheetRoleMap
     {
         public const int BaseSheetCount = 4;
         public const int MaxSheetCount = 6;
+        /// <summary>Document Manager name for the hardware detail sheet. Avoids SECTION / HARDWARE tokens on purpose.</summary>
+        public const string HardwareDetailDrawingName = "CU DETAILS 3D";
 
         public static string NormalizeMark(string mark)
         {
@@ -129,6 +134,9 @@ namespace TeklaExtractor.Services
         private static SheetRole ResolveByName(string name)
         {
             string n = name ?? "";
+            if (n.IndexOf("DETAILS 3D", StringComparison.OrdinalIgnoreCase) >= 0
+                || n.IndexOf("HARDWARE DETAIL", StringComparison.OrdinalIgnoreCase) >= 0)
+                return SheetRole.HardwareDetail;
             if (n.IndexOf("SECTION", StringComparison.OrdinalIgnoreCase) >= 0
                 && n.IndexOf("PLACING", StringComparison.OrdinalIgnoreCase) < 0
                 && n.IndexOf("HARDWARE", StringComparison.OrdinalIgnoreCase) < 0)
@@ -149,13 +157,17 @@ namespace TeklaExtractor.Services
             return SheetRole.Unknown;
         }
 
-        /// <summary>Document Manager suffix: 1 hardware, 2 placing, 3 table, 4 sections.</summary>
+        /// <summary>
+        /// Document Manager suffix: 1 hardware, 2 placing, 3 sections, 4 BBS table, 5+ overflow.
+        /// BookletRank still puts BBS last even when Overflow (-5) exists between Sections and BBS.
+        /// </summary>
         public static SheetRole RoleForSheetNumber(int sheetNumber)
         {
             if (sheetNumber == 1) return SheetRole.Hardware;
             if (sheetNumber == 2) return SheetRole.Placing;
-            if (sheetNumber == 3) return SheetRole.BbsTable;
-            if (sheetNumber == 4) return SheetRole.Sections;
+            if (sheetNumber == 3) return SheetRole.Sections;
+            if (sheetNumber == 4) return SheetRole.BbsTable;
+            if (sheetNumber >= 5 && sheetNumber <= MaxSheetCount) return SheetRole.Overflow;
             return SheetRole.Unknown;
         }
 
@@ -177,28 +189,47 @@ namespace TeklaExtractor.Services
             SheetRole byName = ResolveByName(name);
             if (byName != SheetRole.Unknown) return byName;
 
-            // Suffix fallback for the macro pack: -1 elevation / -2 rebar / -3 BBS / -4 sections.
+            // Suffix fallback follows this piece's booklet plan when one was made in this run
+            // (3-page: -3 is BBS; 5-page: -2 is hardware details, -3 placing).
+            if (suffix.HasValue)
+            {
+                // Details and sections sheets are always created with a name token, so an unnamed
+                // sheet at that number is a leftover from an older run: use the legacy map for it.
+                BookletPlan plan = BookletPlanner.TryGetCached(PieceMark(mark));
+                if (plan != null)
+                {
+                    SheetRole planned = plan.RoleAt(suffix.Value);
+                    if (planned == SheetRole.Hardware || planned == SheetRole.Placing || planned == SheetRole.BbsTable)
+                        return planned;
+                }
+            }
+
+            // Legacy 4-sheet pack: -1 elevation / -2 placing / -3 sections / -4 BBS table.
             // Resolve(Drawing) checks the open sheet's views first, so a -4 table sheet is not
             // mistaken for sections.
             if (suffix == 1) return SheetRole.Hardware;
             if (suffix == 2) return SheetRole.Placing;
-            if (suffix == 3) return SheetRole.BbsTable;
-            if (suffix == 4) return SheetRole.Sections;
+            if (suffix == 3) return SheetRole.Sections;
+            if (suffix == 4) return SheetRole.BbsTable;
             if (suffix >= 5 && suffix <= MaxSheetCount) return SheetRole.Overflow;
 
             return SheetRole.Unknown;
         }
 
-        public static string PdfStem(string pieceMark, SheetRole role, int overflowIndex = 0)
+        public static string PdfStem(string pieceMark, SheetRole role, int? sheetNumber = null)
         {
             string piece = (pieceMark ?? "UNKNOWN").Trim();
+            if (sheetNumber.HasValue && sheetNumber.Value > 0)
+                return piece + "_-_" + sheetNumber.Value;
+
             switch (role)
             {
                 case SheetRole.Hardware: return piece + "_-_1";
-                case SheetRole.Sections: return piece + "_-_2_Sections_3D";
-                case SheetRole.Placing: return piece + "_-_3";
+                case SheetRole.Placing: return piece + "_-_2";
+                case SheetRole.Sections: return piece + "_-_3";
                 case SheetRole.BbsTable: return piece + "_-_4";
-                case SheetRole.Overflow: return piece + "_-_" + (4 + Math.Max(1, overflowIndex));
+                case SheetRole.Overflow: return piece + "_-_5";
+                case SheetRole.HardwareDetail: return piece + "_-_2";
                 default: return piece;
             }
         }
@@ -208,23 +239,25 @@ namespace TeklaExtractor.Services
             switch (role)
             {
                 case SheetRole.Hardware: return 1;
-                case SheetRole.Sections: return 2;
-                case SheetRole.Placing: return 3;
+                case SheetRole.Placing: return 2;
+                case SheetRole.Sections: return 3;
                 case SheetRole.BbsTable: return 4;
+                case SheetRole.HardwareDetail: return 5;
                 default: return 9;
             }
         }
 
-        /// <summary>Booklet page rank: elevation, sections, rebar, overflow, then BBS last.</summary>
+        /// <summary>Booklet page rank: hardware, hardware details, placing, sections, overflow, BBS table ALWAYS last.</summary>
         public static int BookletRank(SheetRole role)
         {
             switch (role)
             {
                 case SheetRole.Hardware: return 1;
-                case SheetRole.Sections: return 2;
+                case SheetRole.HardwareDetail: return 2;
                 case SheetRole.Placing: return 3;
-                case SheetRole.Overflow: return 4;
-                case SheetRole.BbsTable: return 5;
+                case SheetRole.Sections: return 4;
+                case SheetRole.Overflow: return 5;
+                case SheetRole.BbsTable: return 8;
                 default: return 9;
             }
         }

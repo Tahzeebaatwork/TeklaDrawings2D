@@ -62,7 +62,7 @@ namespace TeklaExtractor.Services
         }
 
         /// <summary>Local Paisley macros (PG1–3 / BM_SET) then floor GA. No 40-piece cap.</summary>
-        /// <summary>1..4 recreates only that sheet. Zero runs the full pack.</summary>
+        /// <summary>1..5 recreates only that sheet (5 = Overflow). Zero runs the full pack. BBS/table is always created last.</summary>
         public int OnlySheet { get; set; }
 
         public void RunMacros(string markFilter = null, bool smoke = false, bool selectedOnly = false)
@@ -87,15 +87,17 @@ namespace TeklaExtractor.Services
                 return;
             }
 
-            if (OnlySheet >= 1 && OnlySheet <= 4)
+            if (OnlySheet >= 1 && OnlySheet <= 6)
             {
                 var onlyParts = groups.Walls.Concat(groups.Columns).ToList();
                 if (onlyParts.Count == 0) onlyParts = groups.Walls;
                 string onlyLabel = "only-sheet " + OnlySheet;
                 if (OnlySheet == 1) RunMacroInBatches(onlyParts, Pg1Hardware, onlyLabel);
                 else if (OnlySheet == 2) RunMacroInBatches(onlyParts, Pg2Placing, onlyLabel);
-                else if (OnlySheet == 3) RunMacroInBatches(onlyParts, Pg3Table, onlyLabel);
-                else CreateSectionsSheets(onlyParts, onlyLabel);
+                else if (OnlySheet == 3) CreateSectionsSheets(onlyParts, onlyLabel);
+                else if (OnlySheet == 5) CreateOverflowSheets(onlyParts, onlyLabel);
+                else if (OnlySheet == 6) CreateHardwareDetailSheets(onlyParts, onlyLabel);
+                else CreateTableSheets(onlyParts, onlyLabel); // sheet 4 = BBS/table always last role
                 MacroLog("only-sheet " + OnlySheet + ": drawings " + sessionBefore + " → " + CountDrawings());
                 return;
             }
@@ -108,22 +110,15 @@ namespace TeklaExtractor.Services
                     MacroLog("FAIL smoke: no WALL matching " + markFilter);
                     return;
                 }
-                // PG1–3 first (Tekla auto sheets -1/-2/-3). Sections sheet last as -4 so
-                // CreateCastUnitDrawing is not blocked by an Open API sheet occupying -2.
-                RunMacroInBatches(walls, Pg1Hardware, "smoke hardware CU");
-                RunMacroInBatches(walls, Pg2Placing, "smoke rebar placing CU");
-                RunMacroInBatches(walls, Pg3Table, "smoke rebar table CU");
-                CreateSectionsSheets(walls, "smoke sections CU");
+                // Booklet per piece plan: Hardware, [Hardware details], Placing, [Sections], BBS last.
+                CreateCastUnitBooklets(walls, "smoke ");
                 MacroLog("smoke: skipped beams and floor GA");
                 MacroLog("session drawings " + sessionBefore + " → " + CountDrawings() + " after smoke macros");
                 return;
             }
 
             var wallsAndColumns = groups.Walls.Concat(groups.Columns).ToList();
-            RunMacroInBatches(wallsAndColumns, Pg1Hardware, "hardware CU");
-            RunMacroInBatches(wallsAndColumns, Pg2Placing, "rebar placing CU");
-            RunMacroInBatches(wallsAndColumns, Pg3Table, "rebar table CU");
-            CreateSectionsSheets(wallsAndColumns, "sections CU");
+            CreateCastUnitBooklets(wallsAndColumns, "");
             RunMacroInBatches(groups.Beams, BeamSet, "beam hardware+placing+table+fabricator");
 
             if (!selectedOnly)
@@ -135,6 +130,94 @@ namespace TeklaExtractor.Services
                 MacroLog("selected: skipped floor GA");
 
             MacroLog("session drawings " + sessionBefore + " → " + CountDrawings() + " after macros");
+        }
+
+        /// <summary>
+        /// --create-only: creates one wall's raw pages (hardware, placing, BBS) and stops. No cleanup, PDF, macro
+        /// copying or saving. Each page is checked before the next one starts, so a failed page cannot shift the
+        /// later page numbers. Returns 0 only when every page is right.
+        /// </summary>
+        public int CreateOnly(string piece)
+        {
+            int Stop(string why)
+            {
+                MacroLog("create-only STOP: " + why);
+                return 2;
+            }
+
+            piece = (piece ?? "").Trim();
+            if (piece.Length == 0) return Stop("--mark is required. Nothing was created.");
+            if (!_handler.GetConnectionStatus()) return Stop("no connection to Tekla drawings. Nothing was created.");
+            // CloseEditor discards whatever is open, so never start over a page someone is editing.
+            if (_handler.IsAnyDrawingOpen()) return Stop("a drawing is open in Tekla. Close it first. Nothing was created.");
+            try
+            {
+                if (!Operation.IsNumberingUpToDateAll())
+                    return Stop("numbering is not up to date. Do not renumber yet; report this message. Nothing was created.");
+            }
+            catch (Exception ex)
+            {
+                return Stop("numbering could not be checked (" + ex.Message + "). Nothing was created.");
+            }
+
+            List<ListedSheet> before = ListSheets();
+            List<ListedSheet> existing = CreateOnlyRules.SheetsOf(before, piece);
+            if (existing.Count > 0)
+                return Stop(piece + " already has drawings: " + string.Join(", ", existing.Select(s => s.Mark + " '" + s.Name + "'"))
+                    + ". Nothing was created.");
+
+            MemberGroups groups = CollectMembers(piece);
+            List<TSModel.Part> walls = groups.Walls
+                .Where(p => string.Equals(CivilDrawingSupport.PieceMark(p, null), piece, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (walls.Count != 1)
+                return Stop("found " + walls.Count + " walls with mark " + piece + ", expected 1. Nothing was created.");
+            BookletPlan plan = BookletPlanner.For(_model, walls[0]);
+            if (plan == null) return Stop("no page plan for " + piece + ". Nothing was created.");
+            MacroLog("create-only plan " + plan.Describe());
+            if (!plan.Pages.SequenceEqual(new[] { SheetRole.Hardware, SheetRole.Placing, SheetRole.BbsTable }))
+                return Stop("this wall needs a sections or hardware details page, which is not ready yet. Nothing was created.");
+
+            _oneAtATime = true;
+            var steps = new Action[]
+            {
+                () => RunMacroInBatches(walls, Pg1Hardware, "create-only hardware"),
+                () => RunMacroInBatches(walls, Pg2Placing, "create-only placing"),
+                () => CreateTableSheets(walls, "create-only table")
+            };
+            for (int page = 1; page <= steps.Length; page++)
+            {
+                try
+                {
+                    steps[page - 1]();
+                }
+                catch (Exception ex)
+                {
+                    Fail("create-only page " + page, ex);
+                    return Stop("page " + page + " failed. Do not run again and do not save the model.");
+                }
+                List<string> problems = CreateOnlyRules.Check(before, ListSheets(), piece, page);
+                foreach (string problem in problems) MacroLog("create-only page " + page + " PROBLEM " + problem);
+                if (problems.Count > 0)
+                    return Stop("page " + page + " is not right. Do not run again and do not save the model.");
+                MacroLog("create-only page " + page + " of " + steps.Length + " OK");
+            }
+            foreach (ListedSheet sheet in CreateOnlyRules.SheetsOf(ListSheets(), piece))
+                MacroLog("create-only created " + sheet.Mark + " '" + sheet.Name + "'");
+            MacroLog("create-only RESULT PASS. Cleanup did not run. The model is NOT saved yet.");
+            return 0;
+        }
+
+        /// <summary>Every listed drawing. Read errors are thrown: a half-read list must not look complete.</summary>
+        private List<ListedSheet> ListSheets()
+        {
+            var list = new List<ListedSheet>();
+            DrawingEnumerator en = _handler.GetDrawings();
+            while (en.MoveNext())
+            {
+                Drawing d = en.Current;
+                if (d != null) list.Add(new ListedSheet { Mark = d.Mark ?? "", Name = d.Name ?? "" });
+            }
+            return list;
         }
 
         /// <summary>PG1–3 / BM_SET only for assemblies whose piece mark is in <paramref name="missingMarks"/>. No floor GA.</summary>
@@ -155,9 +238,7 @@ namespace TeklaExtractor.Services
                 " BEAM=" + groups.Beams.Count +
                 " missingMarks=" + missingMarks.Count);
             var wallsAndColumns = groups.Walls.Concat(groups.Columns).ToList();
-            RunMacroInBatches(wallsAndColumns, Pg1Hardware, "leftover hardware CU");
-            RunMacroInBatches(wallsAndColumns, Pg2Placing, "leftover rebar placing CU");
-            RunMacroInBatches(wallsAndColumns, Pg3Table, "leftover rebar table CU");
+            CreateCastUnitBooklets(wallsAndColumns, "leftover ");
             RunMacroInBatches(groups.Beams, BeamSet, "leftover beam set");
         }
 
@@ -180,19 +261,29 @@ namespace TeklaExtractor.Services
                 " (precast only; hollowcore/insulation/formliner skipped)");
 
             var created = new List<Drawing>();
-            // Macro sheets already occupy W10-67 - 1/2/3. Allow parallel Open API sheets
+            // Macro sheets already occupy W10-67 - 1/2/3/4. Allow parallel Open API sheets
             // (next free sheet numbers) without deleting the macro set.
             string previousCloningCheck = AllowDuplicateSheets();
             try
             {
                 var wallsAndColumns = groups.Walls.Concat(groups.Columns).ToList();
-                // One attribute per PG; start at next free sheet so we get 4/5/6 when 1/2/3 exist.
-                InsertCastUnitOpenApi(wallsAndColumns, new[]
+                // Sheet sequence follows each piece's booklet plan (3, 4 or 5 pages), BBS last.
+                var plans = PlanBooklets(wallsAndColumns);
+                foreach (var group in wallsAndColumns.GroupBy(p => PlanKey(plans, p)))
                 {
-                    AttributesForMacro(Pg1Hardware)[0],
-                    AttributesForMacro(Pg2Placing)[0],
-                    AttributesForMacro(Pg3Table)[0],
-                }, created);
+                    var attrs = new List<string>();
+                    var names = new List<string>();
+                    BookletPlan sample = PlanOf(plans, group.First());
+                    foreach (SheetRole role in sample.Pages)
+                    {
+                        attrs.Add(AttributesForRole(role));
+                        names.Add(NameForRole(role));
+                    }
+                    MacroLog("OpenAPI booklet group " + group.Key + " n=" + group.Count()
+                        + " sheets=" + string.Join(",", sample.Pages));
+                    InsertCastUnitOpenApi(group.ToList(), attrs.ToArray(), created, names.ToArray());
+                }
+                BookletPlanner.WriteSidecar(_outputRoot);
                 InsertCastUnitOpenApi(groups.Beams, AttributesForMacro(BeamSet), created);
 
                 bool singlePiece = !string.IsNullOrWhiteSpace(markFilter);
@@ -422,6 +513,156 @@ namespace TeklaExtractor.Services
         }
 
         /// <summary>
+        /// Creates each piece's booklet in engineer page order. Sheet numbers follow creation order:
+        /// Hardware (-1), [Hardware details], Placing, [Sections], BBS table (last).
+        /// </summary>
+        private void CreateCastUnitBooklets(List<TSModel.Part> parts, string labelPrefix)
+        {
+            if (parts == null || parts.Count == 0)
+            {
+                MacroLog("skip " + labelPrefix + "cast-unit booklets — no parts");
+                return;
+            }
+            var plans = PlanBooklets(parts);
+            var detailParts = parts.Where(p => PlanOf(plans, p).HardwareDetailPage).ToList();
+            var sectionParts = parts.Where(p => !PlanOf(plans, p).RebarCombined).ToList();
+            MacroLog(labelPrefix + "booklets: n=" + parts.Count
+                + " hardwareDetailPages=" + detailParts.Count
+                + " sectionsPages=" + sectionParts.Count
+                + " combinedRebar(3-page style)=" + (parts.Count - sectionParts.Count));
+            RunMacroInBatches(parts, Pg1Hardware, labelPrefix + "hardware CU");
+            CreateHardwareDetailSheets(detailParts, labelPrefix + "hardware details CU");
+            RunMacroInBatches(parts, Pg2Placing, labelPrefix + "rebar placing CU");
+            CreateSectionsSheets(sectionParts, labelPrefix + "sections CU");
+            CreateTableSheets(parts, labelPrefix + "rebar table CU"); // BBS last
+            BookletPlanner.WriteSidecar(_outputRoot);
+        }
+
+        private Dictionary<int, BookletPlan> PlanBooklets(List<TSModel.Part> parts)
+        {
+            var plans = new Dictionary<int, BookletPlan>();
+            foreach (var part in parts ?? new List<TSModel.Part>())
+            {
+                if (part == null) continue;
+                int id = 0;
+                try { id = part.Identifier.ID; } catch { }
+                if (plans.ContainsKey(id)) continue;
+                BookletPlan plan = null;
+                try { plan = BookletPlanner.For(_model, part); }
+                catch (Exception ex) { Fail("booklet plan", ex); }
+                if (plan == null) plan = BookletPlanner.Classify(null);
+                plans[id] = plan;
+                MacroLog("booklet " + plan.Describe());
+            }
+            return plans;
+        }
+
+        private static BookletPlan PlanOf(Dictionary<int, BookletPlan> plans, TSModel.Part part)
+        {
+            int id = 0;
+            try { id = part.Identifier.ID; } catch { }
+            return plans != null && plans.TryGetValue(id, out var p) && p != null ? p : BookletPlanner.Classify(null);
+        }
+
+        private static string PlanKey(Dictionary<int, BookletPlan> plans, TSModel.Part part)
+        {
+            return string.Join("/", PlanOf(plans, part).Pages);
+        }
+
+        private static string AttributesForRole(SheetRole role)
+        {
+            switch (role)
+            {
+                case SheetRole.Hardware: return AttributesForMacro(Pg1Hardware)[0];
+                case SheetRole.Placing: return AttributesForMacro(Pg2Placing)[0];
+                case SheetRole.BbsTable: return TableProps;
+                // Details and sections both start from hardware props (3D + section views); post-processing trims them.
+                default: return SectionsProps;
+            }
+        }
+
+        private static string NameForRole(SheetRole role)
+        {
+            switch (role)
+            {
+                case SheetRole.Hardware: return "CU HARDWARE";
+                case SheetRole.HardwareDetail: return SheetRoleMap.HardwareDetailDrawingName;
+                case SheetRole.Placing: return "REINFORCING PLACING";
+                case SheetRole.Sections: return SectionsDrawingName;
+                case SheetRole.BbsTable: return TableDrawingName;
+                default: return null;
+            }
+        }
+
+        private bool PieceHasHardwareDetailSheet(TSModel.Part part)
+        {
+            string piece = CivilDrawingSupport.PieceMark(part, null);
+            if (string.IsNullOrWhiteSpace(piece)) return false;
+            try
+            {
+                var en = _handler.GetDrawings();
+                while (en != null && en.MoveNext())
+                {
+                    var d = en.Current as Drawing;
+                    if (d == null) continue;
+                    string mark = "";
+                    string name = "";
+                    try { mark = d.Mark ?? ""; } catch { }
+                    try { name = d.Name ?? ""; } catch { }
+                    if (!CivilDrawingSupport.MarksMatch(CivilDrawingSupport.StripMark(mark), piece)
+                        && !CivilDrawingSupport.MarksMatch(piece, CivilDrawingSupport.StripMark(mark)))
+                        continue;
+                    if (name.IndexOf(SheetRoleMap.HardwareDetailDrawingName, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                MacroLog("hardware details lookup: " + ex.Message);
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Hardware details sheet (W10-47 page 2): 3D, hardware sections, details, plan. Created right after
+        /// PG1 so it takes the next sheet number before the placing sheet.
+        /// </summary>
+        private void CreateHardwareDetailSheets(List<TSModel.Part> parts, string label)
+        {
+            if (parts == null || parts.Count == 0) return;
+            var pending = new List<TSModel.Part>();
+            foreach (var part in parts)
+            {
+                if (part == null) continue;
+                if (PieceHasHardwareDetailSheet(part))
+                    MacroLog(label + ": reuse existing hardware details sheet for " + CivilDrawingSupport.PieceMark(part, null));
+                else
+                    pending.Add(part);
+            }
+            if (pending.Count == 0) return;
+            CloseEditor("before hardware details OpenAPI insert");
+            int before = CountDrawings();
+            MacroLog(label + ": Open API hardware details sheet (props=" + SectionsProps + ")");
+            var created = new List<Drawing>();
+            string previousCloningCheck = AllowDuplicateSheets();
+            try
+            {
+                InsertCastUnitOpenApi(pending, new[] { SectionsProps }, created,
+                    new[] { SheetRoleMap.HardwareDetailDrawingName });
+            }
+            catch (Exception ex)
+            {
+                Fail(label + " InsertCastUnitOpenApi", ex);
+            }
+            finally
+            {
+                RestoreCloningCheck(previousCloningCheck);
+            }
+            int after = CountDrawings();
+            MacroLog(label + ": drawings " + before + " → " + after + " created=" + created.Count);
+        }
+
+        /// <summary>
         /// Create Document Manager Sections sheet (typically -4) after PG1–3 so Tekla UI has 4 base sheets.
         /// Uses hardware props for 3D/section views, then renames to <see cref="SectionsDrawingName"/>.
         /// </summary>
@@ -456,6 +697,211 @@ namespace TeklaExtractor.Services
             return false;
         }
 
+        public const string TableProps = "SP_M.CU_REINFORCING_TABLE_PROPS_11X17";
+        public const string TableDrawingName = "WETCAST REINF. TABLE";
+        public const string OverflowDrawingName = "CU PLACING OVERFLOW";
+
+        private bool PieceHasOverflowSheet(TSModel.Part part)
+        {
+            string piece = CivilDrawingSupport.PieceMark(part, null);
+            if (string.IsNullOrWhiteSpace(piece)) return false;
+            try
+            {
+                var en = _handler.GetDrawings();
+                while (en != null && en.MoveNext())
+                {
+                    var d = en.Current as Drawing;
+                    if (d == null) continue;
+                    string mark = "";
+                    string name = "";
+                    try { mark = d.Mark ?? ""; } catch { }
+                    try { name = d.Name ?? ""; } catch { }
+                    if (!CivilDrawingSupport.MarksMatch(CivilDrawingSupport.StripMark(mark), piece)
+                        && !CivilDrawingSupport.MarksMatch(piece, CivilDrawingSupport.StripMark(mark)))
+                        continue;
+                    if (name.IndexOf("OVERFLOW", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                    if (SheetRoleMap.Resolve(mark, name) == SheetRole.Overflow)
+                        return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                MacroLog("overflow lookup: " + ex.Message);
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Middle Overflow sheet (-5) between Sections and BBS when Page 3 cannot hold leftovers.
+        /// BBS/table remains BookletRank last.
+        /// </summary>
+        public Drawing EnsureOverflowSheet(TSModel.Part part)
+        {
+            if (part == null) return null;
+            if (PieceHasOverflowSheet(part))
+            {
+                MacroLog("overflow: reuse existing for " + CivilDrawingSupport.PieceMark(part, null));
+                return FindOverflowDrawing(part);
+            }
+            CreateOverflowSheets(new List<TSModel.Part> { part }, "overflow on-demand");
+            return FindOverflowDrawing(part);
+        }
+
+        private Drawing FindOverflowDrawing(TSModel.Part part)
+        {
+            string piece = CivilDrawingSupport.PieceMark(part, null);
+            if (string.IsNullOrWhiteSpace(piece)) return null;
+            try
+            {
+                var en = _handler.GetDrawings();
+                while (en != null && en.MoveNext())
+                {
+                    var d = en.Current as Drawing;
+                    if (d == null) continue;
+                    string mark = "";
+                    string name = "";
+                    try { mark = d.Mark ?? ""; } catch { }
+                    try { name = d.Name ?? ""; } catch { }
+                    if (!CivilDrawingSupport.MarksMatch(CivilDrawingSupport.StripMark(mark), piece)
+                        && !CivilDrawingSupport.MarksMatch(piece, CivilDrawingSupport.StripMark(mark)))
+                        continue;
+                    if (SheetRoleMap.Resolve(mark, name) == SheetRole.Overflow
+                        || name.IndexOf("OVERFLOW", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return d;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private void CreateOverflowSheets(List<TSModel.Part> parts, string label)
+        {
+            if (parts == null || parts.Count == 0) return;
+            var pending = new List<TSModel.Part>();
+            foreach (var part in parts)
+            {
+                if (part == null) continue;
+                if (PieceHasOverflowSheet(part))
+                    MacroLog(label + ": reuse existing overflow sheet for " + CivilDrawingSupport.PieceMark(part, null));
+                else
+                    pending.Add(part);
+            }
+            if (pending.Count == 0) return;
+            CloseEditor("before overflow OpenAPI insert");
+            int before = CountDrawings();
+            MacroLog(label + ": Open API overflow sheet (props=" + SectionsProps + ")");
+            var created = new List<Drawing>();
+            string previousCloningCheck = AllowDuplicateSheets();
+            try
+            {
+                InsertCastUnitOpenApi(pending, new[] { SectionsProps }, created);
+            }
+            catch (Exception ex)
+            {
+                Fail(label + " InsertCastUnitOpenApi", ex);
+            }
+            finally
+            {
+                RestoreCloningCheck(previousCloningCheck);
+            }
+            foreach (Drawing d in created)
+            {
+                try
+                {
+                    d.Name = OverflowDrawingName;
+                    d.Modify();
+                    MacroLog(label + ": renamed " + (d.Mark ?? "") + " → Name='" + OverflowDrawingName + "'");
+                }
+                catch (Exception ex)
+                {
+                    MacroLog(label + ": rename failed: " + ex.Message);
+                }
+            }
+            int after = CountDrawings();
+            MacroLog(label + ": drawings " + before + " → " + after + " created=" + created.Count);
+        }
+
+        private bool PieceHasTableSheet(TSModel.Part part)
+        {
+            string piece = CivilDrawingSupport.PieceMark(part, null);
+            if (string.IsNullOrWhiteSpace(piece)) return false;
+            try
+            {
+                var en = _handler.GetDrawings();
+                while (en != null && en.MoveNext())
+                {
+                    var d = en.Current as Drawing;
+                    if (d == null) continue;
+                    string mark = "";
+                    string name = "";
+                    try { mark = d.Mark ?? ""; } catch { }
+                    try { name = d.Name ?? ""; } catch { }
+                    if (!CivilDrawingSupport.MarksMatch(CivilDrawingSupport.StripMark(mark), piece)
+                        && !CivilDrawingSupport.MarksMatch(piece, CivilDrawingSupport.StripMark(mark)))
+                        continue;
+                    if (name.IndexOf("TABLE", StringComparison.OrdinalIgnoreCase) >= 0
+                        || name.IndexOf("BBS", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                    if (SheetRoleMap.Resolve(mark, name) == SheetRole.BbsTable)
+                        return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                MacroLog("table lookup: " + ex.Message);
+            }
+            return false;
+        }
+
+        private void CreateTableSheets(List<TSModel.Part> parts, string label)
+        {
+            if (parts == null || parts.Count == 0) return;
+            var pending = new List<TSModel.Part>();
+            foreach (var part in parts)
+            {
+                if (part == null) continue;
+                if (PieceHasTableSheet(part))
+                    MacroLog(label + ": reuse existing table sheet for " + CivilDrawingSupport.PieceMark(part, null));
+                else
+                    pending.Add(part);
+            }
+            if (pending.Count == 0) return;
+            parts = pending;
+            CloseEditor("before table OpenAPI insert");
+            int before = CountDrawings();
+            MacroLog(label + ": Open API table sheet (props=" + TableProps + ")");
+            var created = new List<Drawing>();
+            string previousCloningCheck = AllowDuplicateSheets();
+            try
+            {
+                InsertCastUnitOpenApi(parts, new[] { TableProps }, created);
+            }
+            catch (Exception ex)
+            {
+                Fail(label + " InsertCastUnitOpenApi", ex);
+            }
+            finally
+            {
+                RestoreCloningCheck(previousCloningCheck);
+            }
+            foreach (Drawing d in created)
+            {
+                try
+                {
+                    d.Name = TableDrawingName;
+                    d.Modify();
+                    MacroLog(label + ": renamed " + (d.Mark ?? "") + " → Name='" + TableDrawingName + "'");
+                }
+                catch (Exception ex)
+                {
+                    MacroLog(label + ": rename failed: " + ex.Message);
+                }
+            }
+            int after = CountDrawings();
+            MacroLog(label + ": drawings " + before + " → " + after + " created=" + created.Count);
+        }
+
         private void CreateSectionsSheets(List<TSModel.Part> parts, string label)
         {
             if (parts == null || parts.Count == 0) return;
@@ -474,6 +920,7 @@ namespace TeklaExtractor.Services
             int before = CountDrawings();
             MacroLog(label + ": Open API sections sheet (props=" + SectionsProps + ")");
             var created = new List<Drawing>();
+            string previousCloningCheck = AllowDuplicateSheets();
             try
             {
                 InsertCastUnitOpenApi(parts, new[] { SectionsProps }, created);
@@ -481,6 +928,10 @@ namespace TeklaExtractor.Services
             catch (Exception ex)
             {
                 Fail(label + " InsertCastUnitOpenApi", ex);
+            }
+            finally
+            {
+                RestoreCloningCheck(previousCloningCheck);
             }
             foreach (Drawing d in created)
             {
@@ -548,7 +999,7 @@ namespace TeklaExtractor.Services
         /// Insert cast-unit sheets starting at the next free sheet number for each assembly,
         /// so macro sheets (1/2/3) stay untouched and Open API gets 4/5/6.
         /// </summary>
-        private void InsertCastUnitOpenApi(List<TSModel.Part> parts, string[] attributes, List<Drawing> created)
+        private void InsertCastUnitOpenApi(List<TSModel.Part> parts, string[] attributes, List<Drawing> created, string[] names = null)
         {
             if (parts == null || attributes == null || attributes.Length == 0) return;
             var seen = new HashSet<int>();
@@ -571,8 +1022,10 @@ namespace TeklaExtractor.Services
 
                 int sheet = NextFreeSheetNumber(asm.Identifier);
                 MacroLog("OpenAPI next free sheet for id=" + aid + " → " + sheet);
-                foreach (var attr in attributes)
+                for (int ai = 0; ai < attributes.Length; ai++)
                 {
+                    string attr = attributes[ai];
+                    string sheetName = names != null && ai < names.Length ? names[ai] : null;
                     for (int insAttempt = 0; insAttempt < 3; insAttempt++)
                     {
                         try
@@ -582,7 +1035,13 @@ namespace TeklaExtractor.Services
                             {
                                 n++;
                                 if (created != null) created.Add(d);
-                                MacroLog("OpenAPI CastUnit Insert OK attr=" + attr + " sheet=" + sheet);
+                                MacroLog("OpenAPI CastUnit Insert OK attr=" + attr + " sheet=" + sheet
+                                    + (string.IsNullOrEmpty(sheetName) ? "" : " name='" + sheetName + "'"));
+                                if (!string.IsNullOrEmpty(sheetName))
+                                {
+                                    try { d.Name = sheetName; d.Modify(); }
+                                    catch (Exception ex) { MacroLog("OpenAPI rename failed: " + ex.Message); }
+                                }
                                 break;
                             }
                             else

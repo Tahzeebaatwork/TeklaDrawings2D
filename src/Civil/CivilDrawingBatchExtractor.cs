@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -44,7 +45,7 @@ namespace TeklaExtractor.Services
         /// <summary>--log-unlisted-embeds: log model embeds whose family is not on the BOM.</summary>
         public bool LogUnlistedEmbeds { get; set; }
 
-        /// <summary>--only-sheet 1..4. Zero means every matching sheet.</summary>
+        /// <summary>--only-sheet 1..5 (5=Overflow). Zero means every matching sheet. BBS is always BookletRank last.</summary>
         public int OnlySheet { get; set; }
 
         /// <summary>With --only-sheet and --clean-mark, recreate that one sheet. Otherwise leave it.</summary>
@@ -103,6 +104,13 @@ namespace TeklaExtractor.Services
             // Do not recreate PG sheets while model numbering is stale (magenta '?' marks).
             if (!_extractOnly && PrecastDimensionPostProcessor.AbortIfNumberingStale("Civil"))
                 return 1;
+
+            // A single-page rebuild must not touch a page someone is working on: unsaved edits would be lost.
+            if (OnlySheet > 0 && _handler.IsAnyDrawingOpen())
+            {
+                Console.WriteLine("[OnlySheet] STOP: a drawing is open in Tekla. Save or discard your edits, close it, then run again. Nothing was changed.");
+                return 2;
+            }
 
             var runner = new LocalDrawingMacroRunner(_model, _outputRoot);
             int onlyMatches = 0;
@@ -420,6 +428,9 @@ namespace TeklaExtractor.Services
                     matched++;
                     if (!_extractOnly)
                         orchestrator.Preflight(pieceGuess, CivilDrawingSupport.MainPart(parts));
+                    // Booklet plan drives role-by-sheet-number for 3- and 5-page packs.
+                    try { BookletPlanner.For(_model, CivilDrawingSupport.MainPart(parts), pieceGuess); }
+                    catch (Exception ex) { Console.WriteLine("[Booklet] plan failed: " + ex.Message); }
                     CivilSheetCapture capture = null;
                     try
                     {
@@ -474,12 +485,14 @@ namespace TeklaExtractor.Services
                     try
                     {
                         var role = SheetRoleMap.Resolve(drawing);
+                        string rawMark = SafeMark(drawing);
+                        int? sheetSuffix = SheetRoleMap.SuffixNumber(rawMark);
                         string pieceForPdf = SheetRoleMap.PieceMark(
-                            CivilDrawingSupport.FirstNonEmpty(SafeMark(drawing), pieceGuess, "sheet"));
+                            CivilDrawingSupport.FirstNonEmpty(rawMark, pieceGuess, "sheet"));
                         string stem = role != SheetRole.Unknown
-                            ? CivilDrawingSupport.Sanitize(SheetRoleMap.PdfStem(pieceForPdf, role))
+                            ? CivilDrawingSupport.Sanitize(SheetRoleMap.PdfStem(pieceForPdf, role, sheetSuffix))
                             : CivilDrawingSupport.Sanitize(
-                                CivilDrawingSupport.FirstNonEmpty(SafeMark(drawing), pieceGuess, "sheet"));
+                                CivilDrawingSupport.FirstNonEmpty(rawMark, pieceGuess, "sheet"));
                         string pdfPath = Path.Combine(pdfDir, stem + ".pdf");
                         string dwgPath = Path.Combine(dwgDir, stem + ".dwg");
                         Console.WriteLine("[Civil] role=" + role + " stem=" + stem);
@@ -493,21 +506,30 @@ namespace TeklaExtractor.Services
                             LogUnlistedEmbeds = LogUnlistedEmbeds
                         };
                         StageTimer.Sheet = matched;
-                        string fitStage = role == SheetRole.Hardware || PrecastDimensionPostProcessor.IsHardwareShopSheet(drawing) ? "Fit"
-                            : role == SheetRole.Sections || PrecastDimensionPostProcessor.IsSectionsSheet(drawing) ? "CleanSections"
+                        string fitStage = role == SheetRole.HardwareDetail ? "CleanHardwareDetails"
+                            : role == SheetRole.Hardware || PrecastDimensionPostProcessor.IsHardwareShopSheet(drawing) ? "Fit"
+                            : role == SheetRole.Sections || role == SheetRole.Overflow || PrecastDimensionPostProcessor.IsSectionsSheet(drawing) ? "CleanSections"
                             : role == SheetRole.Placing || PrecastDimensionPostProcessor.IsPlacingSheet(drawing) ? "CleanPlacing"
                             : role == SheetRole.BbsTable || PrecastDimensionPostProcessor.IsBbsSheet(drawing) ? "CleanBbs"
                             : "";
                         using (fitStage.Length > 0 ? StageTimer.Start(fitStage, matched) : null)
                         {
-                        if (role == SheetRole.Hardware || PrecastDimensionPostProcessor.IsHardwareShopSheet(drawing))
+                        if (role == SheetRole.HardwareDetail)
+                            post.CleanHardwareDetails(drawing);
+                        else if (role == SheetRole.Hardware || PrecastDimensionPostProcessor.IsHardwareShopSheet(drawing))
                             fit = post.Fit(drawing);
-                        else if (role == SheetRole.Sections || PrecastDimensionPostProcessor.IsSectionsSheet(drawing))
+                        else if (role == SheetRole.Sections || role == SheetRole.Overflow || PrecastDimensionPostProcessor.IsSectionsSheet(drawing))
                             post.CleanSections(drawing);
                         else if (role == SheetRole.Placing || PrecastDimensionPostProcessor.IsPlacingSheet(drawing))
                             post.CleanPlacing(drawing);
                         else if (role == SheetRole.BbsTable || PrecastDimensionPostProcessor.IsBbsSheet(drawing))
                             post.CleanBbs(drawing);
+                        }
+                        if (post.PlacingFailed)
+                        {
+                            Console.WriteLine("[Civil] FAIL '" + SafeMark(drawing) + "': page not printed; see placing_mesh log");
+                            _qaFailed = true;
+                            continue;
                         }
                         if (fit != null && fit.Sheet2Updated)
                             ReprintSibling(printer, pdfDir, fit.SiblingMark);
@@ -516,6 +538,7 @@ namespace TeklaExtractor.Services
                             if (!PrecastQaValidator.Evaluate(fit))
                                 _qaFailed = true;
                         }
+                        printer.SkipUpdateBeforePrint = role == SheetRole.Placing || PrecastDimensionPostProcessor.IsPlacingSheet(drawing);
                         bool pdfOkSheet = false;
                         if (SkipPdf)
                             Console.WriteLine("[Civil] --skip-pdf " + stem);
@@ -527,6 +550,8 @@ namespace TeklaExtractor.Services
                         {
                             pdfOk++;
                             Console.WriteLine("[Civil] PDF → " + pdfPath);
+                            if (role == SheetRole.Placing || PrecastDimensionPostProcessor.IsPlacingSheet(drawing))
+                                RunPlacingPage2Scorecard(pdfDir, pieceForPdf, pdfPath);
                             if (fit != null && DimType.HasValue && !string.IsNullOrWhiteSpace(DimTypeName))
                             {
                                 string trialPath = Path.Combine(pdfDir, stem + "__dimtype-"
@@ -958,6 +983,113 @@ namespace TeklaExtractor.Services
                 "\",\"views\":\"" + Esc(views.ToString()) +
                 "\",\"noteHits\":\"" + Esc(notesHit) + "\"}";
             AgentWrite("CivilDrawingBatchExtractor.cs", "live sheet identity", data, "A,C,D,E");
+        }
+
+        /// <summary>
+        /// After Page 2 PDF export: Macro→BOM→PDF-text verify via Scripts/compare_placing_page2.py.
+        /// Writes placing_page2_scorecard_&lt;piece&gt;.txt next to the PDF.
+        /// </summary>
+        private static void RunPlacingPage2Scorecard(string pdfDir, string piece, string candidatePdf)
+        {
+            if (string.IsNullOrWhiteSpace(candidatePdf) || !File.Exists(candidatePdf)) return;
+            string pieceMark = string.IsNullOrWhiteSpace(piece) ? "piece" : piece.Trim();
+            foreach (char c in Path.GetInvalidFileNameChars()) pieceMark = pieceMark.Replace(c, '_');
+            string script = Path.Combine(Directory.GetCurrentDirectory(), "Scripts", "compare_placing_page2.py");
+            if (!File.Exists(script))
+            {
+                Console.WriteLine("[page2-scorecard] script missing: " + script);
+                return;
+            }
+            string engineer = FindEngineerRev2Pdf(pdfDir, pieceMark);
+            string outPath = Path.Combine(
+                string.IsNullOrEmpty(pdfDir) ? Path.GetDirectoryName(candidatePdf) ?? "." : pdfDir,
+                "placing_page2_scorecard_" + pieceMark + ".txt");
+            var args = new System.Text.StringBuilder();
+            args.Append('"').Append(script).Append('"');
+            args.Append(" --piece ").Append(pieceMark);
+            args.Append(" --candidate \"").Append(candidatePdf).Append('"');
+            if (!string.IsNullOrEmpty(engineer))
+                args.Append(" --engineer \"").Append(engineer).Append('"');
+            args.Append(" --out \"").Append(outPath).Append('"');
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "python",
+                    Arguments = args.ToString(),
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                    WorkingDirectory = Directory.GetCurrentDirectory()
+                };
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null)
+                    {
+                        Console.WriteLine("[page2-scorecard] failed to start python");
+                        return;
+                    }
+                    string stdout = proc.StandardOutput.ReadToEnd();
+                    string stderr = proc.StandardError.ReadToEnd();
+                    if (!proc.WaitForExit(120000))
+                    {
+                        try { proc.Kill(); } catch { }
+                        Console.WriteLine("[page2-scorecard] timed out");
+                        return;
+                    }
+                    foreach (string line in (stdout ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (line.StartsWith("[page2-scorecard]", StringComparison.OrdinalIgnoreCase)
+                            || line.StartsWith("PASS", StringComparison.OrdinalIgnoreCase)
+                            || line.StartsWith("FAIL", StringComparison.OrdinalIgnoreCase)
+                            || line.StartsWith("INFO", StringComparison.OrdinalIgnoreCase)
+                            || line.StartsWith("---", StringComparison.OrdinalIgnoreCase))
+                            Console.WriteLine(line);
+                    }
+                    if (!string.IsNullOrWhiteSpace(stderr))
+                        Console.WriteLine("[page2-scorecard] stderr: " + stderr.Trim());
+                    Console.WriteLine("[page2-scorecard] exit=" + proc.ExitCode.ToString(CultureInfo.InvariantCulture)
+                        + " file=" + outPath);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[page2-scorecard] " + ex.Message);
+            }
+        }
+
+        private static string FindEngineerRev2Pdf(string pdfDir, string piece)
+        {
+            if (string.IsNullOrWhiteSpace(piece)) return "";
+            var dirs = new List<string>();
+            if (!string.IsNullOrEmpty(pdfDir) && Directory.Exists(pdfDir)) dirs.Add(pdfDir);
+            string cwd = Directory.GetCurrentDirectory();
+            dirs.Add(Path.Combine(cwd, "Export", "CivilDrawings", "new with macros", "PDF"));
+            dirs.Add(Path.Combine(cwd, "Export", "CivilDrawings", "PDF"));
+            string[] patterns =
+            {
+                "P22-132." + piece + ".Rev 2.pdf",
+                "P22-132." + piece + ".Rev_2.pdf",
+                piece + ".Rev 2.pdf",
+                piece + ".Rev_2.pdf"
+            };
+            foreach (string dir in dirs)
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                foreach (string pat in patterns)
+                {
+                    string path = Path.Combine(dir, pat);
+                    if (File.Exists(path)) return path;
+                }
+                try
+                {
+                    foreach (string path in Directory.EnumerateFiles(dir, "*" + piece + "*Rev*2*.pdf"))
+                        return path;
+                }
+                catch { }
+            }
+            return "";
         }
 
         private static void AgentWrite(string location, string message, string dataJson, string hypothesisId)

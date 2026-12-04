@@ -52,6 +52,45 @@ public partial class PrecastDimensionPostProcessor
 		public double Station;
 
 		public bool IsBottom;
+
+		public int Quantity = 1; // populated from BOM scanner manifest
+	}
+
+	// — BOM manifest (lazy, one scan per drawing) ──────────────────────────────
+	private CastUnitBomScanner _bomScanner;
+	private IReadOnlyDictionary<string, CastUnitBomScanner.BomEntry> _bomCache;
+
+	private IReadOnlyDictionary<string, CastUnitBomScanner.BomEntry> BomManifest
+	{
+		get
+		{
+			if (_bomCache != null) return _bomCache;
+			try
+			{
+				_bomScanner ??= new CastUnitBomScanner(_model);
+				_bomCache = _bomScanner.GetManifest();
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine("[BOM] scanner failed: " + ex.Message);
+				_bomCache = new Dictionary<string, CastUnitBomScanner.BomEntry>();
+			}
+			return _bomCache;
+		}
+	}
+
+	/// <summary>Looks up BOM quantity for a mark. Returns 1 if not found.</summary>
+	private int BomQty(string mark)
+	{
+		if (string.IsNullOrWhiteSpace(mark)) return 1;
+		if (BomManifest.TryGetValue(mark, out var e)) return Math.Max(1, e.Quantity);
+		// Partial prefix match (e.g. "SP25" matches "SP25-1067")
+		foreach (var kv in BomManifest)
+		{
+			if (kv.Key.StartsWith(mark, StringComparison.OrdinalIgnoreCase))
+				return Math.Max(1, kv.Value.Quantity);
+		}
+		return 1;
 	}
 
 	private sealed class StationBuckets
@@ -1089,6 +1128,9 @@ public partial class PrecastDimensionPostProcessor
 	/// <summary>Last Fit bbox assert failure lines (for fit_report / final_report).</summary>
 	private readonly List<string> _lastBboxFailures = new List<string>();
 
+	/// <summary>True only while CleanPlacing checks bounds. END 2, the section and 3D are parked on purpose.</summary>
+	private bool _placingAssertMode;
+
 	private readonly FitAuditStats _fitAudit = new FitAuditStats();
 
 	private sealed class FitAuditStats
@@ -1168,6 +1210,24 @@ public partial class PrecastDimensionPostProcessor
 
 	/// <summary>Set when any on-sheet view is outside the border. The civil run returns non-zero.</summary>
 	public static bool SheetBoundsFailed { get; set; }
+
+	/// <summary>Piece marks that need a middle Overflow sheet (-5) after Sections layout stress.</summary>
+	private static readonly HashSet<string> _overflowNeeded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+	public static void RequestOverflowSheet(string pieceMark)
+	{
+		string p = SheetRoleMap.PieceMark(pieceMark ?? "");
+		if (!string.IsNullOrWhiteSpace(p))
+			_overflowNeeded.Add(p);
+	}
+
+	/// <summary>True once per piece when Sections asked for an Overflow middle page.</summary>
+	public static bool TakeOverflowRequest(string pieceMark)
+	{
+		string p = SheetRoleMap.PieceMark(pieceMark ?? "");
+		if (string.IsNullOrWhiteSpace(p)) return false;
+		return _overflowNeeded.Remove(p);
+	}
 
 	/// <summary>
 	/// When true (default): if the front view already has a dense native dimension set from
@@ -1321,8 +1381,8 @@ public partial class PrecastDimensionPostProcessor
 			RefreshDrawingUi(drawing);
 			string bbsMark = "";
 			try { bbsMark = drawing.Mark ?? ""; } catch { }
-			Console.WriteLine("[BBS] Sheet-4: parked model views; reinforcing schedule/BOM left for '" + bbsMark + "'.");
-			Console.WriteLine("[BBS] QA: compare REBAR_BBS JSON to Rev 2 page 4 (see docs/investigation/w10-175_pdf_vs_tekla_qa.md) — bent+straight rows OK in extract.");
+			Console.WriteLine("[BBS] last page: parked model views; reinforcing schedule/BOM left for '" + bbsMark + "'.");
+			Console.WriteLine("[BBS] QA: compare REBAR_BBS JSON to Rev 2 BBS page (see docs/investigation/w10-175_pdf_vs_tekla_qa.md) — bent+straight rows OK in extract.");
 		}
 		catch (Exception ex)
 		{
@@ -1436,7 +1496,16 @@ public partial class PrecastDimensionPostProcessor
 			bool sectionsOnPage1 = SectionsOnPage1 && section != null && !HasSiblingRole(drawing, SheetRole.Sections);
 			if (sectionsOnPage1)
 				Console.WriteLine("[Fit] no sections sheet for this piece — section '" + (section.Name ?? "") + "' kept on page 1 (3-page pack)");
-			ArrangeAllSheet1Views(drawing, front, view3D, section, bottom, otherViews, part, scale, num, sheetWidth, sheetHeight, num2, shopFitResult, sectionsOnPage1);
+			// Booklet plan: hardware 3D / sections / details / plan stay on page 1 unless the piece
+			// has its own hardware details page (W10-47 style).
+			BookletPlan bookletPlan = null;
+			try { bookletPlan = BookletPlanner.For(_model, part, text); } catch { }
+			bool detailsOnPage1 = bookletPlan != null && !bookletPlan.HardwareDetailPage
+				&& !HasSiblingRole(drawing, SheetRole.HardwareDetail);
+			Console.WriteLine("[Fit] booklet " + (bookletPlan != null ? bookletPlan.Describe() : "(no plan)")
+				+ " → hardware details " + (detailsOnPage1 ? "on page 1" : "on their own page / parked"));
+			ArrangeAllSheet1Views(drawing, front, view3D, section, bottom, otherViews, part, scale, num, sheetWidth, sheetHeight, num2, shopFitResult,
+				sectionsOnPage1 && !detailsOnPage1, keepDetails: detailsOnPage1);
 			WarnIfNumberingStale();
 			PanelAxis panelAxis = PanelAxis.Measure(part, num);
 			int num3 = 0;
@@ -1665,6 +1734,8 @@ public partial class PrecastDimensionPostProcessor
 				Console.WriteLine("[Fit] mark-repair SKIPPED (default). Opt-in: --enable-mark-repair"
 					+ (FitStage > 0 ? " fit-stage=" + FitStage.ToString(CultureInfo.InvariantCulture) : ""));
 			}
+			if (detailsOnPage1)
+				ArrangeHardwareDetailColumn(sheet, front, view3D, section, bottom, otherViews, part, num2, sheetHeight);
 			AssertSheetBounds(sheet, sheetWidth, sheetHeight, num2, front, scale, part);
 			WriteFitReport(text, scale, sheetWidth, sheetHeight, num2, availableWidthMm, num, num4, tapeVerified,
 				markRepair.Repaired, markRepair.Unresolved, hasSectionsSheet, canvas);
@@ -1944,7 +2015,13 @@ public partial class PrecastDimensionPostProcessor
 
 	private static string Sheet2Mark(string mark)
 	{
-		return Regex.Replace((mark ?? "").Trim().Trim('[', ']').Trim(), "-\\s*1\\s*$", "- 2");
+		// DETAIL A micro dims go to the hardware details page when this piece's booklet has one.
+		// Otherwise keep the legacy "- 2" sibling.
+		string trimmed = (mark ?? "").Trim().Trim('[', ']').Trim();
+		BookletPlan plan = BookletPlanner.TryGetCached(SheetRoleMap.PieceMark(trimmed));
+		int target = plan != null && plan.HardwareDetailPage ? plan.SheetNumber(SheetRole.HardwareDetail) : 2;
+		if (target < 1) target = 2;
+		return Regex.Replace(trimmed, "-\\s*1\\s*$", "- " + target.ToString(CultureInfo.InvariantCulture));
 	}
 
 	private static void ReadCanvas(View front, double bomLeft, ShopFitResult result)
@@ -2104,7 +2181,7 @@ public partial class PrecastDimensionPostProcessor
 	/// <summary>
 	/// Sheet 1 canvas = TOP IN FORM only. END 2, section, and 3D stay parked.
 	/// </summary>
-	private static void ArrangeAllSheet1Views(Drawing drawing, View front, View view3D, View section, View bottom, List<View> otherViews, Tekla.Structures.Model.Part main, int scale, double modelLength, double sheetWidth, double sheetHeight, double bomLeft, ShopFitResult result, bool keepSection = false)
+	private static void ArrangeAllSheet1Views(Drawing drawing, View front, View view3D, View section, View bottom, List<View> otherViews, Tekla.Structures.Model.Part main, int scale, double modelLength, double sheetWidth, double sheetHeight, double bomLeft, ShopFitResult result, bool keepSection = false, bool keepDetails = false)
 	{
 		if (front == null)
 			return;
@@ -2128,16 +2205,31 @@ public partial class PrecastDimensionPostProcessor
 			}
 			front.Modify();
 
-			RemoveViewFromSheet1(bottom);
-			RemoveViewFromSheet1(view3D);
-			if (keepSection)
-				PlaceSectionOnPage1(section, main, bomLeft);
-			else
-				RemoveViewFromSheet1(section);
-			if (otherViews != null)
+			if (keepDetails)
 			{
-				foreach (View ov in otherViews)
-					RemoveViewFromSheet1(ov);
+				// Parked, not deleted: ArrangeHardwareDetailColumn places them once elevation dims exist.
+				ParkViewOffSheet(bottom);
+				ParkViewOffSheet(view3D);
+				ParkViewOffSheet(section);
+				if (otherViews != null)
+				{
+					foreach (View ov in otherViews)
+						ParkViewOffSheet(ov);
+				}
+			}
+			else
+			{
+				RemoveViewFromSheet1(bottom);
+				RemoveViewFromSheet1(view3D);
+				if (keepSection)
+					PlaceSectionOnPage1(section, main, bomLeft);
+				else
+					RemoveViewFromSheet1(section);
+				if (otherViews != null)
+				{
+					foreach (View ov in otherViews)
+						RemoveViewFromSheet1(ov);
+				}
 			}
 
 			try { drawing.CommitChanges(); } catch { }
@@ -2451,8 +2543,9 @@ public partial class PrecastDimensionPostProcessor
 
 	private static int SelectPlacingScale(double modelLength, double availableWidthMm, out string reason)
 	{
-		int[] order = { 50, 60, 75, 100 };
-		double capW = availableWidthMm > 10.0 ? availableWidthMm : MaxViewWidth;
+		// 1:35 is the engineer scale for long mesh elevations (W10-47: 9366 mm → 268 mm).
+		int[] order = { 30, 35, 40, 50, 60, 75, 100 };
+		double capW = availableWidthMm > 10.0 ? availableWidthMm : 260.0;
 		double length = modelLength > 1.0 ? modelLength : 9000.0;
 		foreach (int num in order)
 		{
@@ -2685,7 +2778,7 @@ public partial class PrecastDimensionPostProcessor
 	/// Left edge of BOM / notes block in sheet mm. Scans table-like AABBs and BOM/notes
 	/// text in the right half of the sheet; logs candidates; clamps to sheet width.
 	/// </summary>
-	private static double ScanBomLeft(ContainerView sheet, double sheetWidthMm)
+	private static double ScanBomLeft(ContainerView sheet, double sheetWidthMm, bool ignoreInsertedNotes = false)
 	{
 		double sheetCap = (sheetWidthMm > 40.0) ? sheetWidthMm : 431.8;
 		double rightBand = sheetCap * 0.45;
@@ -2705,6 +2798,18 @@ public partial class PrecastDimensionPostProcessor
 			DrawingObject obj = drawingObjectEnumerator.Current as DrawingObject;
 			if (obj == null || obj is ViewBase)
 				continue;
+			// The placing page inserts its notes left of the edge found here. Counting them as the edge
+			// moves everything further left on each run (Dec 1: 345, 334.8, 297.1 mm).
+			if (ignoreInsertedNotes && obj is Text own
+				&& (own.TextString ?? "").TrimStart().StartsWith("GENERAL NOTES", StringComparison.OrdinalIgnoreCase))
+				continue;
+			// Objects inside a view use model-size view coordinates, so they can look like a table on the sheet.
+			if (ignoreInsertedNotes)
+			{
+				ViewBase owner = null;
+				try { owner = obj.GetView(); } catch { }
+				if (owner is View) continue;
+			}
 			AABB aABB = null;
 			try
 			{
@@ -3293,6 +3398,12 @@ public partial class PrecastDimensionPostProcessor
 					string vType = "";
 					try { vName = vLog.Name ?? ""; } catch { }
 					try { vType = vLog.ViewType.ToString(); } catch { }
+					if (_placingAssertMode && !(ReferenceEquals(vLog, front)
+						|| string.Equals((vName ?? "").Trim(), "TOP IN FORM", StringComparison.OrdinalIgnoreCase)))
+					{
+						Console.WriteLine("[Bounds] view='" + vName + "' type=" + vType + " parked on purpose (Page 2 keeps TOP IN FORM only)");
+						continue;
+					}
 					bool degenerate = Math.Abs(maxX - minX) < 1.0 && Math.Abs(maxY - minY) < 1.0;
 					bool unusable = degenerate || (maxX - minX) > sw || (maxY - minY) > sh || minX > sw + 50.0 || maxX < -50.0;
 					if (unusable && TryViewPaperBox(vLog, part, out double px0, out double py0, out double px1, out double py1))
@@ -3350,7 +3461,9 @@ public partial class PrecastDimensionPostProcessor
 				try { vs = (int)Math.Round(front.Attributes.Scale); } catch { }
 				if (vs != viewScale && viewScale > 0)
 					_lastBboxFailures.Add("BBOX_FAIL view.Attributes.Scale=" + vs + " != Fit scale=" + viewScale);
-				AssertTopInFormScaleLabel(front, viewScale, _lastBboxFailures);
+				// Placing sheet: the title is the view's own label, not a Text object, so the text count check misfires.
+				if (!_placingAssertMode)
+					AssertTopInFormScaleLabel(front, viewScale, _lastBboxFailures);
 				AssertViewTextsInsideBorder(front, sw, sh, bom, innerL, innerR, innerB, innerT);
 			}
 		}
@@ -6414,6 +6527,159 @@ public partial class PrecastDimensionPostProcessor
 			Console.WriteLine("[Layout] FAIL collisions=" + hits.ToString(CultureInfo.InvariantCulture));
 	}
 
+	/// <summary>Drafter initials for the Page 2 title block (DRAWN BY). Set to your own initials.</summary>
+	public static string PlacingDrawnBy { get; set; } = "VSB";
+
+	/// <summary>Approver initials for the Page 2 title block (ENGINEER). Set to your own initials.</summary>
+	public static string PlacingApprovedBy { get; set; } = "HR";
+
+	/// <summary>
+	/// Fills the title block user properties that the macro-made Page 2 leaves empty. Existing values are kept.
+	/// Same property names as AutoCompressAndEdit11x17.cs. Reads each one back so the log shows whether the layout shows it.
+	/// </summary>
+	private static void StampPlacingTitleBlock(Drawing drawing)
+	{
+		if (drawing == null) return;
+		try
+		{
+			string[][] wanted =
+			{
+				new[] { "DR_DRAWN_BY", PlacingDrawnBy ?? "" },
+				new[] { "DR_APPROVED_BY", PlacingApprovedBy ?? "" },
+				new[] { "DR_DRAWN_DATE", DateTime.Now.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture) }
+			};
+			foreach (string[] item in wanted)
+			{
+				string current = "";
+				try { drawing.GetUserProperty(item[0], ref current); } catch { }
+				if (string.IsNullOrWhiteSpace(current) && !string.IsNullOrWhiteSpace(item[1]))
+					drawing.SetUserProperty(item[0], item[1]);
+			}
+			drawing.Modify();
+			foreach (string[] item in wanted)
+			{
+				string back = "";
+				try { drawing.GetUserProperty(item[0], ref back); } catch { }
+				Console.WriteLine("[Title] " + item[0] + "='" + back + "'");
+			}
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine("[Title] stamp failed: " + ex.Message);
+		}
+	}
+
+	/// <summary>
+	/// Engineer Page 2 carries a GENERAL NOTES block above the BOM. If the layout template did not
+	/// print one, insert the same seven rows from the model (no invented numbers — empty fields stay blank).
+	/// Text inserted by an earlier run is replaced; notes printed by the layout template are not Text objects.
+	/// Weight and volume stay blank: the part's gross values differ from the issued ones (W10-26 16216 vs 16517 lb),
+	/// and a wrong lifting weight is worse than none. The values read are logged.
+	/// </summary>
+	private void EnsurePlacingGeneralNotes(ContainerView sheet, Tekla.Structures.Model.Part part, double sheetWidth, double sheetHeight, double bomLeft)
+	{
+		if (sheet == null) return;
+		var oldNotes = new List<Text>();
+		try
+		{
+			DrawingObjectEnumerator en = sheet.GetAllObjects();
+			while (en != null && en.MoveNext())
+			{
+				if (en.Current is Text existing
+					&& (existing.TextString ?? "").TrimStart().StartsWith("GENERAL NOTES", StringComparison.OrdinalIgnoreCase))
+					oldNotes.Add(existing);
+			}
+		}
+		catch { }
+		foreach (Text old in oldNotes)
+			try { old.Delete(); } catch { }
+
+		CivilPieceNotes notes = null;
+		try { notes = CivilDrawingSupport.ReadNotes(part); } catch { }
+		string day28 = "";
+		string strip = "";
+		string weight = "";
+		string air = "";
+		string cover = "25 mm";
+		string cls = "";
+		string vol = "";
+		if (notes != null)
+		{
+			day28 = PsiOrBlank(notes.Strength28DayMPa, notes.Material);
+			strip = PsiOrBlank(notes.StrippingStrength, null);
+			Console.WriteLine("[Notes] part gross weight lb=" + (notes.WeightLbs.HasValue ? notes.WeightLbs.Value.ToString("0.#", CultureInfo.InvariantCulture) : "?")
+				+ " volume m3=" + (notes.VolumeM3.HasValue ? notes.VolumeM3.Value.ToString("0.####", CultureInfo.InvariantCulture) : "?")
+				+ " (not printed)");
+			air = (notes.AirEntrainment ?? "").Trim();
+			if (notes.MinCoverMm.HasValue && notes.MinCoverMm.Value > 0)
+				cover = notes.MinCoverMm.Value.ToString("0", CultureInfo.InvariantCulture) + " mm";
+			// Part.Class is Tekla's display colour number, not the concrete exposure class.
+			cls = CivilDrawingSupport.FirstNonEmpty(CivilDrawingSupport.Uda(part, "EXPOSURE_CLASS"), CivilDrawingSupport.Uda(part, "CLASS"));
+		}
+
+		var sb = new System.Text.StringBuilder();
+		sb.AppendLine("GENERAL NOTES");
+		sb.AppendLine("1) 28 DAY (PSI)          " + day28);
+		sb.AppendLine("2) STRIPPING (PSI)       " + strip);
+		sb.AppendLine("3) WEIGHT (LBS)          " + weight);
+		sb.AppendLine("4) AIR ENTRAINMENT       " + air);
+		sb.AppendLine("5) MIN. COVER            " + cover);
+		sb.AppendLine("6) CLASS                 " + cls);
+		sb.AppendLine("7) CONC. VOLUME (yd³)    " + vol);
+
+		// Left of the BOM column: the template leaves no room above the table.
+		// Moved 28 mm left and 12 mm up from the old spot, which printed over the BOM.
+		double x = (bomLeft > 50.0 ? bomLeft + 6.0 : sheetWidth * 0.80) - 28.0;
+		double y = Math.Max(sheetHeight * 0.86, 230.0) + 12.0;
+		try
+		{
+			var t = new Text(sheet, new Point(x, y, 0.0), sb.ToString().TrimEnd());
+			try
+			{
+				t.Attributes.Frame.Type = FrameTypes.None;
+				ApplyDimFont(t.Attributes.Font);
+				t.Attributes.Font.Height = 2.0;
+			}
+			catch { }
+			if (t.Insert())
+				Console.WriteLine("[Notes] GENERAL NOTES inserted at sheet ("
+					+ x.ToString("0.#", CultureInfo.InvariantCulture) + ","
+					+ y.ToString("0.#", CultureInfo.InvariantCulture) + ")");
+			else
+				Console.WriteLine("[Notes] GENERAL NOTES insert returned false");
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine("[Notes] GENERAL NOTES insert failed: " + ex.Message);
+		}
+	}
+
+	internal static string PsiOrBlank(string raw, string materialFallback)
+	{
+		double v = 0.0;
+		if (!string.IsNullOrWhiteSpace(raw)
+			&& double.TryParse(raw.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out v)
+			&& v > 0.0)
+		{
+			if (v > 0.0 && v < 100.0)
+			{
+				v = v * 145.0377; // MPa → PSI
+				// 6000 PSI stored as 41.4 MPa comes back as 6005; use the grade's own number when they agree.
+				Match grade = Regex.Match(materialFallback ?? "", @"\d{4,5}");
+				if (grade.Success && double.TryParse(grade.Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double g)
+					&& Math.Abs(g - v) <= g * 0.01)
+					v = g;
+			}
+			return v.ToString("0", CultureInfo.InvariantCulture);
+		}
+		if (!string.IsNullOrWhiteSpace(materialFallback))
+		{
+			Match m = Regex.Match(materialFallback, @"\d{4,5}");
+			if (m.Success) return m.Value;
+		}
+		return "";
+	}
+
 	private void PurgeUnresolvedQuestionMarks(ContainerView sheet)
 	{
 		if (sheet == null) return;
@@ -6464,6 +6730,49 @@ public partial class PrecastDimensionPostProcessor
 			try { if (o.Delete()) n++; } catch { }
 		}
 		Console.WriteLine("[qmark] purged=" + n.ToString(CultureInfo.InvariantCulture));
+	}
+
+	/// <summary>
+	/// Page 3 only. Drops an unresolved "?" that has no size or mark digits.
+	/// Snap symbols and real rebar or hardware marks stay, so they can be centered.
+	/// </summary>
+	private void PurgeLiteralQuestionMarks(ContainerView sheet)
+	{
+		if (sheet == null) return;
+		var doomed = new List<DrawingObject>();
+		try
+		{
+			DrawingObjectEnumerator views = sheet.GetAllViews();
+			while (views != null && views.MoveNext())
+			{
+				if (!(views.Current is View view)) continue;
+				DrawingObjectEnumerator en = null;
+				try { en = view.GetObjects(); } catch { continue; }
+				while (en != null && en.MoveNext())
+				{
+					string shown = "";
+					if (en.Current is MarkBase mb)
+						shown = FlattenMarkText(mb);
+					else if (en.Current is Text text)
+						shown = text.TextString ?? "";
+					else
+						continue;
+					if (shown.IndexOf('?') < 0) continue;
+					if (Regex.IsMatch(shown, @"\d")) continue;
+					doomed.Add((DrawingObject)en.Current);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine("[qmark] literal scan failed: " + ex.Message);
+		}
+		int n = 0;
+		foreach (DrawingObject o in doomed)
+		{
+			try { if (o.Delete()) n++; } catch { }
+		}
+		Console.WriteLine("[qmark] literal purged=" + n.ToString(CultureInfo.InvariantCulture));
 	}
 
 	private static void InsertSheetText(ViewBase host, Point at, string s)
@@ -8212,7 +8521,8 @@ public partial class PrecastDimensionPostProcessor
 
 	public static bool IsSectionsSheet(Drawing d)
 	{
-		return SheetRoleMap.Resolve(d) == SheetRole.Sections;
+		var role = SheetRoleMap.Resolve(d);
+		return role == SheetRole.Sections || role == SheetRole.Overflow;
 	}
 
 	/// <summary>
@@ -8409,12 +8719,19 @@ public partial class PrecastDimensionPostProcessor
 		{
 			beat.Phase("CleanPlacing.views", 1, 8);
 			try { _activePiece = SheetRoleMap.PieceMark(drawing.Mark ?? ""); } catch { }
+			PlacingFailed = false;
+			_placingSaved = false;
 			ContainerView sheet = drawing.GetSheet();
-			if (sheet == null) return;
+			if (sheet == null)
+			{
+				FailPlacing("the sheet could not be read", false);
+				return;
+			}
 			LogQuestionMarkObjects(sheet, "placing '" + (drawing.Mark ?? "") + "' before cleanup");
 			if (!EnsureDimFont())
 			{
 				SheetBoundsFailed = true;
+				FailPlacing("the dimension font is not available", false);
 				return;
 			}
 			double sheetWidth = sheet.Width > 1.0 ? sheet.Width : 431.8;
@@ -8453,21 +8770,51 @@ public partial class PrecastDimensionPostProcessor
 			PlacingStageAudit.RecordStage("00_macro", drawing, sheet, front, bottom, section, _handler);
 
 			double modelLen = LiveLength(part);
-			double bomLeft = ScanBomLeft(sheet, sheetWidth);
-			const double leftMargin = 40.0;
-			const double dimPadLeft = 28.0;
+			double bomLeft = ScanBomLeft(sheet, sheetWidth, ignoreInsertedNotes: true);
+			if (!PlacingCheck.BomEdgeOk(bomLeft, sheetWidth))
+			{
+				FailPlacing("BOM edge read as " + bomLeft.ToString("0.#", CultureInfo.InvariantCulture)
+					+ " mm, which is not possible on a " + sheetWidth.ToString("0.#", CultureInfo.InvariantCulture) + " mm sheet", false);
+				return;
+			}
+			const double leftMargin = 35.0;
+			const double dimPadLeft = 25.0;
 			const double gapViews = 18.0;
 			double availW = Math.Max(90.0, bomLeft - leftMargin - dimPadLeft - 14.0 - BomGap);
-			availW = Math.Min(availW, MaxViewWidth);
+			const double maxPlacingCanvasW = 320.0;
+			availW = Math.Min(availW, maxPlacingCanvasW);
 			var swScale = System.Diagnostics.Stopwatch.StartNew();
+			// Prefer 1:30 when it fits (engineer convention); step up for long pieces so chains stay legible.
 			int scale = SelectPlacingScale(modelLen > 1.0 ? modelLen : 9000.0, availW, out string scaleReason);
+			// 3-page booklet (W10-78 style): elevation, VIEW A and END 2 share this sheet at the plan scale.
+			BookletPlan bookletPlan = null;
+			try { bookletPlan = BookletPlanner.For(_model, part, drawing.Mark); } catch { }
+			bool combinedRebar = bookletPlan != null && bookletPlan.RebarCombined;
+			if (combinedRebar && bookletPlan.PlacingScale > scale)
+			{
+				scaleReason += "; combined page needs 1:" + bookletPlan.PlacingScale.ToString(CultureInfo.InvariantCulture);
+				scale = bookletPlan.PlacingScale;
+			}
+			// A page of its own: the plan already reserves room for the edge chains on the full drawable width.
+			// The generic cap above (261 mm) is too narrow for W10-47 at the engineer's 1:35.
+			bool planScale = bookletPlan != null && !combinedRebar && bookletPlan.PlacingScale > 0
+				&& bookletPlan.PlacingScale < scale
+				&& modelLen / bookletPlan.PlacingScale + BookletPlanner.PlacingEdgeChainBandMm <= BookletPlanner.CanvasWidthMm;
+			if (planScale)
+			{
+				scaleReason += "; booklet plan 1:" + bookletPlan.PlacingScale.ToString(CultureInfo.InvariantCulture);
+				scale = bookletPlan.PlacingScale;
+			}
+			Console.WriteLine("[Placing] booklet " + (bookletPlan != null ? bookletPlan.Describe() : "(no plan)")
+				+ " → page holds " + (combinedRebar ? "elevation + VIEW A + END 2" : "mesh elevation only"));
+			scaleReason = "placing sheet 1:" + scale.ToString(CultureInfo.InvariantCulture) + " (" + scaleReason + ")";
 			swScale.Stop();
 			Console.WriteLine("[place-b] scale=1:" + scale.ToString(CultureInfo.InvariantCulture) + " reason=" + scaleReason
 				+ " (scaleSelectMs=" + swScale.ElapsedMilliseconds + ")");
 			if (PlacingDryRun)
 			{
 				var swRebuild = System.Diagnostics.Stopwatch.StartNew();
-				RebuildFromModel(bottom, section, front, sheet, part, scale, scaleReason, apply: false);
+				RebuildFromModel(drawing, bottom, section, front, sheet, part, scale, scaleReason, apply: false);
 				swRebuild.Stop();
 				Console.WriteLine("[place-b] dry-run drawing unchanged (rebuildMs=" + swRebuild.ElapsedMilliseconds + ")");
 				PlacingStageAudit.RecordStage("01_views", drawing, sheet, front, bottom, section, _handler);
@@ -8477,11 +8824,20 @@ public partial class PrecastDimensionPostProcessor
 
 			beat.Phase("CleanPlacing.purge", 2, 8);
 			int purged = 0;
-			if (!PlacingRebuildOnly)
-				purged = NuclearPurgeLeftDumpOnly(sheet, sheetWidth, sheetHeight);
-			// Purge magenta '?' Symbol objects (unresolved hardware marks from Tekla macro).
-			if (!KeepNativeMarks)
-				PurgeUnresolvedQuestionMarks(sheet);
+			// No sheet-wide dimension purge here: it tests view-size coordinates against the sheet size, so it can
+			// delete the wrong dimensions. The checked clear step before the rebuild removes the old ones.
+			// Page 2: strip stray non-hardware ? only — keep hardware-centered magenta snaps.
+			if (front != null)
+				PurgePlacingNonHardwareQuestionMarks(front, part);
+			// Booklet: Page 2 = placing mesh only. Park non-mesh views first (do not delete before
+			// RebuildFromModel — early delete broke elevation N@S/chains). Delete after rebuild.
+			bool hasSectionsSheet = HasSiblingRole(drawing, SheetRole.Sections);
+			bool hasOverflowSheet = HasSiblingRole(drawing, SheetRole.Overflow);
+			bool hasBbsSheet = HasSiblingRole(drawing, SheetRole.BbsTable);
+			// Combined (3-page) booklet keeps END 2 / VIEW A here, so nothing is "in the middle".
+			bool bookletMiddleExists = !combinedRebar && (hasSectionsSheet || hasOverflowSheet || hasBbsSheet);
+			if (combinedRebar && hasSectionsSheet)
+				Console.WriteLine("[Placing] WARNING: plan is 3-page but a sections sheet exists for this piece (left from an older run?)");
 			if (otherViews != null)
 			{
 				foreach (View ov in otherViews)
@@ -8500,10 +8856,19 @@ public partial class PrecastDimensionPostProcessor
 			ParkViewOffSheet(view3D);
 			PlacingStageAudit.RecordStage("02_purge", drawing, sheet, front, bottom, section, _handler);
 
-			// Screenshot-2 style packing: elev TOP (with 2-tier), END 2 BOTTOM-LEFT, VIEW A BOTTOM-RIGHT — no overlap.
-			double elevCenterX = leftMargin + dimPadLeft + availW * 0.42;
-			double elevCenterY = sheetHeight * 0.72;
-			double rowY = 58.0;
+			// Page 2 canvas: one TOP IN FORM at selected scale, centered in the left field, clear of the bill.
+			double elevCenterX = leftMargin + dimPadLeft + (availW * 0.45);
+			double elevCenterY = (sheetHeight / 2.0) + 5.0;
+			if (planScale) elevCenterX = 42.0 + modelLen / scale / 2.0;
+			CombinedPlacingLayout combinedLayout = null;
+			if (combinedRebar)
+			{
+				combinedLayout = CombinedPlacingLayout.Compute(bookletPlan, modelLen, LiveHeight(part), scale,
+					leftMargin + dimPadLeft, sheetHeight, bomLeft);
+				elevCenterX = combinedLayout.ElevCenterX;
+				elevCenterY = combinedLayout.ElevCenterY;
+				Console.WriteLine("[Placing] combined layout " + combinedLayout.Describe());
+			}
 			StationBuckets elevBuckets = null;
 			PanelAxis elevAxis = null;
 			int elevDims = 0;
@@ -8523,14 +8888,13 @@ public partial class PrecastDimensionPostProcessor
 					CoordLogView(front, part, elevAxis, scale, "placing");
 					elevBuckets = CollectStations(part, elevAxis, front);
 					EnsureOpeningStationsFromSolid(part, elevAxis, elevBuckets);
-					var rebuilt = new List<double> { elevAxis.Min, elevAxis.Min + elevAxis.Span };
-					if (elevBuckets.Openings.Count >= 2)
-						rebuilt.AddRange(ConsolidateOpeningStations(elevBuckets.Openings, elevAxis));
-					purged += PurgeIsolatedAndStaleChains(front, elevAxis, modelLen, LiveHeight(part), rebuilt, out bool placementSpansPanel);
-					CombineNativeChains(front, _combineMin);
+					// No changes to old chains here: the rebuild deletes every one, and editing an object that is
+					// about to be deleted can bring it back.
 					PlacingStageAudit.RecordStage("03_stations", drawing, sheet, front, bottom, section, _handler);
 					beat.Phase("CleanPlacing.tiers", 4, 8);
-					PlacePlacingTwoTierElevDims(front, elevAxis, elevBuckets, scale, sheet, bomLeft, part, skipOverall: placementSpansPanel);
+					// Engineer Page 2 is mesh-only. Hardware-style two-tier elev dims create the
+					// extra 1488/0/2492 junk around the panel; RebuildFromModel owns the edge chains.
+					Console.WriteLine("[Placing] TOP IN FORM two-tier elev dims skipped (mesh Page 2)");
 					SealView(front, modelLen, scale, sheetHeight, bomLeft);
 				}
 				else
@@ -8551,16 +8915,25 @@ public partial class PrecastDimensionPostProcessor
 			PlacingStageAudit.RecordStage("04_tiers", drawing, sheet, front, bottom, section, _handler);
 
 			beat.Phase("CleanPlacing.end", 5, 8);
-			double endCenterX = elevCenterX; // END 2 horizontally aligned under TOP IN FORM
+			double endCenterX = elevCenterX; // kept for VIEW A placement math when no middle siblings
 			if (bottom != null)
 			{
-				ApplyPlacingViewLayout(bottom, part, scale, endCenterX, rowY + 10.0);
 				RemoveTextsMatching(bottom, "VIEW VIEW");
+				if (combinedLayout != null && part != null)
+				{
+					ApplyPlacingViewLayout(bottom, part, scale, combinedLayout.PlanCenterX, combinedLayout.PlanCenterY);
+					Console.WriteLine("[Placing] END 2 kept under the elevation (3-page booklet)");
+				}
+				else
+				{
+					ParkViewOffSheet(bottom);
+					Console.WriteLine("[Placing] END 2 parked off Page 2; mesh elevation owns the sheet");
+				}
 			}
 			PlacingStageAudit.RecordStage("05_end", drawing, sheet, front, bottom, section, _handler);
 
 			beat.Phase("CleanPlacing.viewA", 6, 8);
-			// VIEW A to the RIGHT of TOP IN FORM & END 2 — vertical center aligned with elevation
+			// VIEW A belongs on Page 3 (Sections) when that sibling exists; else keep/park by canvas width.
 			double viewACenterX = Math.Min(bomLeft - 70.0, endCenterX + 140.0);
 			if (bottom != null && part != null
 				&& GetSolidBoundsInView(bottom, part, out double bMinX, out double bMaxX, out _, out _))
@@ -8573,44 +8946,95 @@ public partial class PrecastDimensionPostProcessor
 				}
 				catch { }
 			}
-			if (section != null)
-				ApplyPlacingViewLayout(section, part, scale, viewACenterX, elevCenterY);
-			RebuildFromModel(bottom, section, front, sheet, part, scale, scaleReason, apply: true);
-			if (bottom != null)
+
+			bool parkSectionOnPlacing = hasSectionsSheet || hasOverflowSheet || (viewACenterX > bomLeft - 50.0);
+			if (combinedLayout != null)
 			{
-				SyncViewScaleLabel(bottom, part, "END 2", scale);
-				ReportUnresolvedMarks(bottom);
+				parkSectionOnPlacing = false;
+				viewACenterX = combinedLayout.SectionCenterX;
 			}
 			if (section != null)
 			{
-				SyncViewScaleLabel(section, part, "VIEW A", scale);
+				if (parkSectionOnPlacing)
+				{
+					ParkViewOffSheet(section);
+					Console.WriteLine("[Placing] VIEW A parked off-sheet (belongs on Sections Sheet / engineer Page 3)");
+				}
+				else
+				{
+					ApplyPlacingViewLayout(section, part, scale, viewACenterX,
+						combinedLayout != null ? combinedLayout.SectionCenterY : elevCenterY);
+				}
+			}
+
+			View activeSecView = parkSectionOnPlacing ? null : section;
+			// Mesh rebuild on front; do not rewrite END 2/VIEW A onto Page 2 when middle siblings exist.
+			RebuildFromModel(drawing, bookletMiddleExists ? null : bottom, activeSecView, front, sheet, part, scale, scaleReason, apply: true);
+			// Page 2: keep hardware-centered magenta snaps; drop only stray non-hardware ? marks.
+			if (front != null)
+				PurgePlacingNonHardwareQuestionMarks(front, part);
+			if (bottom != null && !bookletMiddleExists)
+			{
+				// The view title already prints name and scale; a second caption only duplicates it.
+				RemoveTextsMatching(bottom, "END 2");
+				if (combinedLayout != null && GetSolidBoundsInView(bottom, part, out _, out _, out double planY0, out double planY1))
+				{
+					double planY = PlanCenterBelow(combinedLayout.ElevBottom, Math.Abs(planY1 - planY0) / Math.Max(1, scale));
+					ApplyPlacingViewLayout(bottom, part, scale, combinedLayout.PlanCenterX, planY);
+				}
+				ReportUnresolvedMarks(bottom);
+			}
+			if (section != null && !parkSectionOnPlacing)
+			{
+				RemoveTextsMatching(section, "VIEW A");
+				if (combinedLayout != null && GetSolidBoundsInView(section, part, out double secX0, out double secX1, out _, out _))
+				{
+					// 345 is only the fallback when no BOM edge is found. The template's drawable area runs to 358
+					// (BOM line near 360), so use that here; a BOM edge that was really found still wins.
+					double sectionLimit = Math.Abs(bomLeft - BomFallbackLeft) < 0.01
+						? 13.0 + BookletPlanner.CanvasWidthMm : Math.Min(bomLeft, 13.0 + BookletPlanner.CanvasWidthMm);
+					double secX = SectionCenterRight(combinedLayout.ElevRight, sectionLimit, Math.Abs(secX1 - secX0) / Math.Max(1, scale));
+					ApplyPlacingViewLayout(section, part, scale, secX, combinedLayout.SectionCenterY);
+				}
 				ReportUnresolvedMarks(section);
 			}
 
-			// Non-junk leftover details (if any) sit further right — never on END 2.
+			// Page 2 is the mesh elevation only. Extra detail views stay off this 11x17 sheet.
 			if (otherViews != null)
 			{
-				double ox = Math.Min(bomLeft - 50.0, viewACenterX + 85.0);
 				foreach (View ov in otherViews)
 				{
-					if (ov == null || IsJunkPlacingDetail(ov)) continue;
-					ApplyPlacingViewLayout(ov, part, scale, ox, rowY + 20.0);
-					ReportUnresolvedMarks(ov);
-					ox += 70.0;
+					if (ov == null) continue;
+					ParkViewOffSheet(ov);
 				}
+			}
+			// After mesh rebuild succeeds, delete parked non-mesh views so PDF cannot clip them.
+			if (bookletMiddleExists)
+			{
+				RemoveViewFromSheet1(bottom);
+				if (parkSectionOnPlacing) RemoveViewFromSheet1(section);
+				RemoveViewFromSheet1(view3D);
+				if (otherViews != null)
+				{
+					foreach (View ov in otherViews)
+						RemoveViewFromSheet1(ov);
+				}
+				bottom = null;
+				if (parkSectionOnPlacing) section = null;
+				view3D = null;
+				Console.WriteLine("[Placing] deleted parked END2/VIEW A/3D/junk after mesh rebuild (engineer Page 2 = mesh only)");
 			}
 			PlacingStageAudit.RecordStage("06_viewA", drawing, sheet, front, bottom, section, _handler);
 
 			beat.Phase("CleanPlacing.combine", 7, 8);
 			if (!PlacingRebuildOnly)
 			{
-				purged += NuclearPurgeLeftDumpOnly(sheet, sheetWidth, sheetHeight);
 				RewriteCombinedStars(front, "placing front");
 				RewriteCombinedStars(bottom, "placing end");
 				RewriteCombinedStars(section, "placing section");
 				PlacingStageAudit.RecordStage("07_combine", drawing, sheet, front, bottom, section, _handler);
 				beat.Phase("CleanPlacing.rebar", 8, 8);
-				AntiCollisionEngine.PlaceRebarRuns(front, part, scale, CollectMarkTexts(front));
+				Console.WriteLine("[Placing] interior rebar dump skipped; Page 2 keeps mesh callouts only");
 				PlacingStageAudit.RecordStage("08_rebar", drawing, sheet, front, bottom, section, _handler);
 				var placingViews = new List<View> { front, bottom, section };
 				if (otherViews != null) placingViews.AddRange(otherViews);
@@ -8626,19 +9050,66 @@ public partial class PrecastDimensionPostProcessor
 			ReaffirmPlacingScale(front, scale);
 			ReaffirmPlacingScale(bottom, scale);
 			if (section != null) ReaffirmPlacingScale(section, scale);
+			if (combinedRebar && section != null && !parkSectionOnPlacing)
+			{
+				SetSectionLabel(section);
+				FlushMeshLog();
+			}
 			ApplyFontToStraightSets(front);
 			ApplyFontToStraightSets(bottom);
 			ApplyFontToStraightSets(section);
 			PlacingStageAudit.RecordStage("09_bbs", drawing, sheet, front, bottom, section, _handler);
+			// Page 2 only: do not run Page 1-style blanket magenta Symbol purge — that would
+			// wipe hardware snaps. Only remove unresolved marks that are not on hardware.
+			if (front != null)
+				PurgePlacingNonHardwareQuestionMarks(front, part);
+			StampPlacingTitleBlock(drawing);
+			SyncStrengthUnit(drawing, sheet, part);
+			WarnGeneralNotesUdas(part);
+			EnsurePlacingGeneralNotes(sheet, part, sheetWidth, sheetHeight, bomLeft);
+			LogPlacingTemplate(sheet);
 			beat.Phase("CleanPlacing.commit", 8, 8);
-			AssertSheetBounds(sheet, sheetWidth, sheetHeight, bomLeft, front, scale, part);
+			_placingAssertMode = true;
+			try { AssertSheetBounds(sheet, sheetWidth, sheetHeight, bomLeft, front, scale, part); }
+			finally { _placingAssertMode = false; }
 
-			using (StageTimer.Start("CommitChanges+Save", StageTimer.Sheet))
+			// Check before saving: a bad page is closed without saving.
+			bool committed = false;
+			using (StageTimer.Start("CommitChanges", StageTimer.Sheet))
+				StageTimer.TimeApi("CommitChanges", "PrecastDimensionPostProcessor.cs:CleanPlacing", delegate { committed = drawing.CommitChanges(); });
+			List<string> problems = VerifyPlacingPage(drawing, checkLabel: false);
+			if (!committed) problems.Insert(0, "Tekla did not accept the changes");
+			foreach (string problem in problems) MeshLog("[place-b] before save: " + problem);
+			if (problems.Count > 0)
 			{
-				StageTimer.TimeApi("CommitChanges", "PrecastDimensionPostProcessor.cs:CleanPlacing", delegate { drawing.CommitChanges(); });
-			_handler.SaveActiveDrawing();
+				FailPlacing(problems.Count.ToString(CultureInfo.InvariantCulture) + " problems before saving", false);
+				return;
 			}
-			RefreshDrawingUi(drawing);
+			if (!_handler.SaveActiveDrawing())
+			{
+				FailPlacing("Tekla did not save the page", false);
+				return;
+			}
+			_placingSaved = true;
+			// Close and reopen, so the check reads what was really saved. Nothing is edited after this point:
+			// the old code reopened the drawing and then edited it through the views read before reopening.
+			bool reopened = false;
+			try { reopened = _handler.CloseActiveDrawing(false) && _handler.SetActiveDrawing(drawing, false); }
+			catch (Exception ex) { MeshLog("[place-b] reopen: " + ex.Message); }
+			if (!reopened)
+			{
+				FailPlacing("the saved page could not be reopened for checking", true);
+				return;
+			}
+			problems = VerifyPlacingPage(drawing, checkLabel: true);
+			foreach (string problem in problems) MeshLog("[place-b] after save: " + problem);
+			if (problems.Count > 0)
+			{
+				FailPlacing(problems.Count.ToString(CultureInfo.InvariantCulture) + " problems after saving", true);
+				return;
+			}
+			MeshLog("[place-b] PASS saved page matches what was created");
+			FlushMeshLog();
 			PlacingStageAudit.RecordStage("10_commit", drawing, sheet, front, bottom, section, _handler);
 			WarnIfNumberingStale();
 			int dimsAfter = CountStraightDimensionSets(front)
@@ -8655,6 +9126,7 @@ public partial class PrecastDimensionPostProcessor
 		catch (Exception ex)
 		{
 			Console.WriteLine("[Placing] CleanPlacing failed: " + ex.Message);
+			FailPlacing(ex.Message, _placingSaved);
 		}
 	}
 
@@ -8789,7 +9261,8 @@ public partial class PrecastDimensionPostProcessor
 		}
 		else
 			Console.WriteLine("[Placing] no opening stations — overall row only");
-		PlaceVerticalDimensions(front, part, axis, buckets ?? new StationBuckets(), scale, sheet, bomLeft);
+		// Engineer Page 2 has no Side A / Side B ordinate chains (the stray '1 488' dims). Mesh chains carry the verticals.
+		Console.WriteLine("[Placing] Side A / Side B vertical chains skipped on Page 2");
 	}
 
 	/// <summary>If CollectStations missed cutouts, seed Openings from ALL boolean operative solids (width gate in AddOpeningEdges).</summary>
@@ -10586,7 +11059,7 @@ public partial class PrecastDimensionPostProcessor
 				return;
 			}
 			if (!KeepNativeMarks)
-				PurgeUnresolvedQuestionMarks(sheet);
+				PurgeLiteralQuestionMarks(sheet);
 			const double margin = 20.0;
 			const double gap = 12.0;
 
@@ -10609,14 +11082,48 @@ public partial class PrecastDimensionPostProcessor
 					if (!views.Any(h => SameDrawingId(h, ov))) views.Add(ov);
 				}
 			}
-			if (bottom != null) views.Insert(0, bottom);
-			if (view3D != null) views.Insert(0, view3D);
+			// Engineer Page 3 = section cuts (A-A / B-B / strip), not 3D / END 2 collage.
+			// Park those so Page 3 matches Rev 2; do not spawn Overflow -5 (booklet stays 4 pages).
+			bool isOverflowSheet = false;
+			try { isOverflowSheet = SheetRoleMap.Resolve(drawing) == SheetRole.Overflow; } catch { }
+			if (!isOverflowSheet)
+			{
+				if (bottom != null)
+				{
+					ParkViewOffSheet(bottom);
+					Console.WriteLine("[Sections] END 2 parked (engineer Page 3 has cuts, not END 2 view)");
+				}
+				if (view3D != null)
+				{
+					ParkViewOffSheet(view3D);
+					Console.WriteLine("[Sections] 3D parked (engineer Page 3 has no isometric)");
+				}
+			}
+			else
+			{
+				if (bottom != null) views.Insert(0, bottom);
+				if (view3D != null) views.Insert(0, view3D);
+			}
+
+			// Keep a readable section grid on one middle page — no auto Overflow page.
+			const int maxMiddleViews = 4;
+			if (views.Count > maxMiddleViews)
+			{
+				for (int drop = views.Count - 1; drop >= maxMiddleViews; drop--)
+				{
+					ParkViewOffSheet(views[drop]);
+					views.RemoveAt(drop);
+				}
+				Console.WriteLine("[Sections] parked excess views beyond " + maxMiddleViews
+					+ " (4-page engineer booklet — Overflow -5 disabled)");
+			}
 
 			double leftW = 0.0;
 			if (master != null)
 			{
 				leftW = (sw - 2.0 * margin) * (views.Count > 0 ? 0.4 : 1.0);
-				LayoutMasterSection(master, part, margin, margin, leftW, sh - 2.0 * margin);
+				double masterH = (sh - 2.0 * margin) * (views.Count > 1 ? 0.62 : 1.0);
+				LayoutMasterSection(master, part, margin, margin, leftW, masterH);
 			}
 			double gridX = margin + (leftW > 0.0 ? leftW + gap : 0.0);
 			double gridW = sw - margin - gridX;
@@ -10629,7 +11136,7 @@ public partial class PrecastDimensionPostProcessor
 				View v = views[i];
 				int col = i % cols;
 				int row = i / cols;
-				int sc = 50;
+				int sc = 30;
 				bool detail = false;
 				try
 				{
@@ -10644,7 +11151,7 @@ public partial class PrecastDimensionPostProcessor
 						sc = DetailScale(v, part);
 					}
 					else
-						sc = 50;
+						sc = 30;
 				}
 				catch { sc = 50; }
 				sc = ScaleToCell(v, part, sc, cellW * 0.7, cellH * 0.6);
@@ -10666,6 +11173,36 @@ public partial class PrecastDimensionPostProcessor
 			}
 			int masterScale = 0;
 			try { if (master != null) masterScale = (int)Math.Round(master.Attributes.Scale); } catch { }
+			if (part != null && !PlacingDryRun)
+			{
+				var cuts = new List<View>();
+				if (master != null) cuts.Add(master);
+				foreach (View v in views)
+				{
+					if (v == null) continue;
+					if (view3D != null && SameDrawingId(v, view3D)) continue;
+					string nm = "";
+					try { nm = v.Name ?? ""; } catch { }
+					if (nm.IndexOf("3D", StringComparison.OrdinalIgnoreCase) >= 0
+						|| nm.IndexOf("ISO", StringComparison.OrdinalIgnoreCase) >= 0)
+						continue;
+					if (!cuts.Any(h => SameDrawingId(h, v))) cuts.Add(v);
+				}
+				foreach (View cut in cuts)
+				{
+					int cutScale = 30;
+					try { cutScale = (int)Math.Round(cut.Attributes.Scale); } catch { }
+					if (cutScale < 1) cutScale = 30;
+					try
+					{
+						ApplySectionCut(cut, sheet, part, cutScale);
+					}
+					catch (Exception ex)
+					{
+						Console.WriteLine("[Sections] ApplySectionCut: " + ex.Message);
+					}
+				}
+			}
 			foreach (View fontView in views)
 				ApplyFontToStraightSets(fontView);
 			if (master != null) ApplyFontToStraightSets(master);
@@ -10677,7 +11214,8 @@ public partial class PrecastDimensionPostProcessor
 			_handler.SaveActiveDrawing();
 			}
 			RefreshDrawingUi(drawing);
-			Console.WriteLine("[Sections] Sheet-2 arranged " + views.Count.ToString(CultureInfo.InvariantCulture)
+			string roleLabel = isOverflowSheet ? "Overflow" : "Sections";
+			Console.WriteLine("[Sections] " + roleLabel + " arranged " + views.Count.ToString(CultureInfo.InvariantCulture)
 				+ " views inside " + sw.ToString("0.#", CultureInfo.InvariantCulture) + "x"
 				+ sh.ToString("0.#", CultureInfo.InvariantCulture) + " (front parked).");
 		}
@@ -11028,14 +11566,33 @@ public partial class PrecastDimensionPostProcessor
 				axisX = (faceL + faceR) / 2.0;
 			var stations = new List<double> { faceL, axisX, faceR };
 			EmitSectionRow(view, stations, y, scale);
-			InsertSectionTag(view, new Point(faceR + 3.0 * scale, y, 0.0), kv.Key);
+
+			// — BOM-aware label with dynamic scaling ─────────────────────────────
+			int bomQty = BomQty(kv.Key);
+			// rowScale: each additional unit adds 8% text size (capped at 1.5x base)
+			double rowScale = Math.Min(scale * (1.0 + 0.08 * (bomQty - 1)), scale * 1.5);
+
+			// Line 1 — mark + qty suffix (boxed label)
+			string line1 = bomQty > 1 ? $"{kv.Key} ({bomQty}x)" : kv.Key;
+			try
+			{
+				var tag = new Text(view, new Point(faceR + 3.0 * rowScale, y, 0.0), line1);
+				ApplyDimFont(tag.Attributes.Font);
+				tag.Attributes.Font.Bold = bomQty > 1; // bold when qty > 1
+				tag.Attributes.Font.Height = DimTextHeightMm * (rowScale / scale);
+				tag.Insert();
+			}
+			catch { }
+
+			// Line 2 — function / type label (plain, same rowScale)
 			if (LabelTypes)
 			{
 				string type = TypeLine(kv.Key, kv.Key);
 				try
 				{
-					var t = new Text(view, new Point(faceR + 3.0 * scale, y - (DimTextHeightMm + 1.0) * scale, 0.0), type);
+					var t = new Text(view, new Point(faceR + 3.0 * rowScale, y - (DimTextHeightMm + 1.0) * rowScale, 0.0), type);
 					ApplyDimFont(t.Attributes.Font);
+					t.Attributes.Font.Height = DimTextHeightMm * 0.9 * (rowScale / scale);
 					t.Insert();
 				}
 				catch { }

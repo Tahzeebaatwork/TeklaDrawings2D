@@ -62,6 +62,9 @@ namespace TeklaExtractor
             Console.WriteLine("[Startup] connect: ModelReader maxRetries=4 retryDelayMs=2000 (~8s timeout); clear error if remoting pipe missing");
             Console.WriteLine("[Startup] Do not launch this exe from Cursor agent terminals (Tekla connect hangs). Use normal CMD/PowerShell.");
 
+            if (HasFlag(args, "--booklet-selftest"))
+                return BookletPlanner.SelfTest() ? 0 : 1;
+
             if (HasFlag(args, "--coverage-only") || HasFlag(args, "--coverage"))
             {
                 CivilCoverageReporter.Write(Path.Combine(baseDir, "Export", "CivilDrawings"));
@@ -108,7 +111,13 @@ namespace TeklaExtractor
             bool interactive = !extractOnly && !wantDrawings && !wantDeep && !wantDrawingJson
                 && !pdfOnly && !wantCorrect && !wantFloorWise && !wantGad && !wantCastUnits
                 && !wantDrawingQa && !wantShop && !wantInventory && !wantCivil && !wantDelete && !wantOpen
-                && !wantProbeMarks;
+                && !wantProbeMarks && !HasFlag(args, "--placing-audit") && !HasFlag(args, "--native-mark-test")
+                && !HasFlag(args, "--create-only") && !HasFlag(args, "--placing-chains")
+                && !HasFlag(args, "--placing-plan") && !HasFlag(args, "--placing-run1")
+                && !HasFlag(args, "--placing-run2")
+                && !HasFlag(args, "--placing-run3")
+                && !HasFlag(args, "--probe-selected")
+                && !HasFlag(args, "--probe-page");
 
             if (pdfOnly && !wantDrawings && !extractOnly && !wantDeep && !wantCorrect && !wantFloorWise && !wantGad && !wantCastUnits && !wantDrawingQa && !wantShop && !wantInventory && !wantCivil)
             {
@@ -133,6 +142,59 @@ namespace TeklaExtractor
             var info = tekla.GetInfo();
             Console.WriteLine($"  Connected  : {info.ModelName}");
             Console.WriteLine($"  Model dir  : {info.ModelPath}");
+
+            // Creates one wall's raw pages and stops. Handled before every other command, so no cleanup or delete
+            // step can run with it.
+            if (HasFlag(args, "--create-only"))
+            {
+                string conflict = CreateOnlyRules.Conflict(args);
+                if (conflict != null)
+                {
+                    Console.WriteLine("[Create] STOP: " + conflict + " cannot be used with --create-only. Nothing was created.");
+                    return 1;
+                }
+                try
+                {
+                    return new LocalDrawingMacroRunner(tekla,
+                        Path.Combine(baseDir, "Export", "CivilDrawings", CivilDrawingTypes.MacrosFolder)).CreateOnly(FlagValue(args, "--mark"));
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[Create] STOP: " + ex.Message + ". Do not run again and do not save the model.");
+                    return 2;
+                }
+            }
+
+            // Temporary two-object test. Never saves. Handled on its own, so no other command can run with it.
+            if (HasFlag(args, "--native-mark-test"))
+                return NativeMarkTest.Run(tekla, FlagValue(args, "--mark"), HasFlag(args, "--backup-done"),
+                    Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"));
+
+            // Read-only: the drawing open in Tekla and its selected objects.
+            if (HasFlag(args, "--probe-page"))
+                return SelectionProbe.RunPage(tekla, FlagValue(args, "--mark"), Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"));
+            if (HasFlag(args, "--probe-selected"))
+                return SelectionProbe.Run(tekla, Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"), FlagValue(args, "--tag"));
+
+            // Read-only: handled before every command that can change a drawing.
+            if (HasFlag(args, "--placing-run3"))
+                return PlacingRun3.Run(tekla, FlagValue(args, "--mark"), HasFlag(args, "--backup-done"), HasFlag(args, "--dry"),
+                    Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"), HasFlag(args, "--points-test"), HasFlag(args, "--keep-open"));
+            if (HasFlag(args, "--placing-run2"))
+                return PlacingRun2.Run(tekla, FlagValue(args, "--mark"), HasFlag(args, "--backup-done"),
+                    Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"));
+            if (HasFlag(args, "--placing-run1"))
+                return PlacingRun1.Run(tekla, FlagValue(args, "--mark"), HasFlag(args, "--backup-done"),
+                    Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"));
+            if (HasFlag(args, "--placing-plan"))
+                return PlacingPlan.Run(tekla, FlagValue(args, "--mark"),
+                    Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"));
+            if (HasFlag(args, "--placing-chains"))
+                return PlacingChainReport.Run(tekla, FlagValue(args, "--mark"),
+                    Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"));
+            if (HasFlag(args, "--placing-audit"))
+                return PlacingAudit.Run(FlagValue(args, "--mark"),
+                    Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"));
 
             if (wantDelete)
             {
@@ -279,6 +341,7 @@ namespace TeklaExtractor
                     Console.WriteLine("[Civil] --sections-on-page1 expects on|off (ignored: " + sectionsOnPage1 + ")");
                 else if (PrecastDimensionPostProcessor.SectionsOnPage1)
                     Console.WriteLine("[Civil] --sections-on-page1=on (section stays on page 1 when no sections sheet exists)");
+                ApplyBookletOverrides(args);
                 string mark = FlagValue(args, "--mark");
                 // Safe default: Tekla selection only. Full model requires explicit --all.
                 // --mark already limits to one piece, so it does not use the selection.
@@ -573,6 +636,38 @@ namespace TeklaExtractor
             {
                 Console.WriteLine($"[Shop] {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// --booklet-rebar combined|separate|auto and --booklet-hardware split|single|auto override
+        /// the per-piece booklet plan (3/4/5 pages). Default auto: decided from model geometry.
+        /// </summary>
+        static void ApplyBookletOverrides(string[] args)
+        {
+            string rebar = FlagValue(args, "--booklet-rebar");
+            if (string.Equals(rebar, "combined", StringComparison.OrdinalIgnoreCase))
+                BookletPlanner.ForceRebarCombined = true;
+            else if (string.Equals(rebar, "separate", StringComparison.OrdinalIgnoreCase))
+                BookletPlanner.ForceRebarCombined = false;
+            else if (!string.IsNullOrWhiteSpace(rebar) && !string.Equals(rebar, "auto", StringComparison.OrdinalIgnoreCase))
+                Console.WriteLine("[Civil] --booklet-rebar expects combined|separate|auto (ignored: " + rebar + ")");
+
+            string hw = FlagValue(args, "--booklet-hardware");
+            if (string.Equals(hw, "split", StringComparison.OrdinalIgnoreCase))
+                BookletPlanner.ForceHardwareDetailPage = true;
+            else if (string.Equals(hw, "single", StringComparison.OrdinalIgnoreCase))
+                BookletPlanner.ForceHardwareDetailPage = false;
+            else if (!string.IsNullOrWhiteSpace(hw) && !string.Equals(hw, "auto", StringComparison.OrdinalIgnoreCase))
+                Console.WriteLine("[Civil] --booklet-hardware expects split|single|auto (ignored: " + hw + ")");
+
+            if (HasFlag(args, "--fixed-edge-caps"))
+            {
+                PrecastDimensionPostProcessor.FixedMeshEdgeCaps = true;
+                Console.WriteLine("[Civil] --fixed-edge-caps (mesh edge chains 1 top / 1 bottom / 3 left / 2 right)");
+            }
+
+            if (BookletPlanner.ForceRebarCombined.HasValue || BookletPlanner.ForceHardwareDetailPage.HasValue)
+                Console.WriteLine("[Civil] booklet override rebar=" + (rebar ?? "auto") + " hardware=" + (hw ?? "auto"));
         }
 
         static string FlagValue(string[] args, string flag)

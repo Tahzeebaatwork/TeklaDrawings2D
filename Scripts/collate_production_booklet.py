@@ -1,11 +1,11 @@
-"""Bind shop sheets into an engineer fabrication booklet PDF (3–6 pages by role).
+"""Bind shop sheets into an engineer fabrication booklet PDF (3-6 pages by role).
 
-Page order (SheetRoleMap):
-  1 Hardware (_-_1)
-  2 Sections/3D (_-_2_Sections_3D or legacy _-_2); absent when A-A sits on page 1
-  3 Placing (_-_3)
-  4 BBS table (_-_4)
-  5–6 optional overflow
+Sheet numbers follow the per-piece booklet plan (booklet_plans.json, written by the
+Tekla run next to the PDF folder):
+  3 pages: 1 Hardware, 2 Placing (+ A-A + plan), 3 BBS            (W10-78)
+  4 pages: 1 Hardware, 2 Placing, 3 Sections, 4 BBS               (W10-26)
+  5 pages: 1 Hardware, 2 Hardware details, 3 Placing, 4 Sections, 5 BBS  (W10-47)
+The highest-numbered (or BBS/TABLE-named) sheet is always last.
 """
 from __future__ import annotations
 
@@ -31,32 +31,74 @@ def first_existing(*paths):
 
 
 def sheet_paths(pdf_dir: Path, mark: str):
+    import re
     pdf_dir = Path(pdf_dir)
-    p1 = pdf_dir / f"{mark}_-_1.pdf"
-    p2 = first_existing(
-        pdf_dir / f"{mark}_-_2_Sections_3D.pdf",
-        pdf_dir / f"{mark}_-_2.pdf",
-    )
-    p3 = first_existing(
-        pdf_dir / f"{mark}_-_3.pdf",
-        pdf_dir / f"{mark}_-_2.pdf" if p2 and p2.name.endswith("_Sections_3D.pdf") else None,
-    )
-    if p3 is not None and p2 is not None and p3.resolve() == p2.resolve():
-        p3 = first_existing(pdf_dir / f"{mark}_-_3.pdf")
-    p4 = first_existing(
-        pdf_dir / f"{mark}_-_4.pdf",
-        pdf_dir / f"{mark}_-_3.pdf",
-    )
-    if p4 is not None and p3 is not None and p4.resolve() == p3.resolve():
-        p4 = first_existing(pdf_dir / f"{mark}_-_4.pdf")
 
-    pages = [p for p in (p1, p2, p3) if p is not None]
-    for extra in (pdf_dir / f"{mark}_-_5.pdf", pdf_dir / f"{mark}_-_6.pdf"):
-        if extra.exists() and extra not in pages:
-            pages.append(extra)
-    if p4 is not None:
-        pages.append(p4)
-    return pages
+    # Collect all drawing sheet PDFs for this piece mark (exclude booklet outputs)
+    files = [
+        f for f in pdf_dir.glob(f"{mark}*.pdf")
+        if not f.name.startswith("P22-132.") and not f.name.endswith(".GENERATED.pdf")
+    ]
+    if not files:
+        return []
+
+    # Find maximum suffix number for this mark
+    nums = []
+    for f in files:
+        m = re.search(r"_-_(\d+)", f.stem)
+        if m:
+            nums.append(int(m.group(1)))
+    max_num = max(nums) if nums else 4
+
+    def get_role_rank(path: Path):
+        name = path.stem.upper()
+        # 1. Page 1: Always Hardware
+        if "_-_1" in name or name.endswith("_1") or name == mark.upper():
+            return (1, 1)
+        # 2. Last Page: Always BBS Table
+        if "BBS" in name or "TABLE" in name:
+            return (999, 999)
+        m = re.search(r"_-_(\d+)", name)
+        if m:
+            num = int(m.group(1))
+            if num == 1:
+                return (1, 1)
+            if num == max_num:  # The highest numbered sheet created by macros is BBS Table
+                return (999, num)
+            return (2, num)  # Middle pages (2, 3, 4...): Placing, Sections, Details
+        if "PLACING" in name:
+            return (2, 2)
+        if "SECTION" in name:
+            return (2, 3)
+        return (2, 50)
+
+    # Deduplicate (prefer clean numbered stems like _-_2.pdf over _-_2_Placing.pdf if both exist)
+    unique_sheets = []
+    seen_stems = set()
+    for f in sorted(files, key=get_role_rank):
+        # Extract base sheet tag e.g. _-_2
+        m = re.search(r"_-_(\d+)", f.stem)
+        tag = m.group(0) if m else f.stem
+        if tag not in seen_stems:
+            seen_stems.add(tag)
+            unique_sheets.append(f)
+
+    return unique_sheets
+
+
+def expected_pages(pdf_dir: Path, mark: str):
+    """Page count from booklet_plans.json beside the PDF folder, or None."""
+    import json
+    for cand in (Path(pdf_dir) / "booklet_plans.json", Path(pdf_dir).parent / "booklet_plans.json"):
+        if cand.exists():
+            try:
+                plans = json.loads(cand.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            for key, plan in plans.items():
+                if key.upper() == mark.upper():
+                    return plan.get("pageCount"), plan.get("pages")
+    return None
 
 
 def main():
@@ -71,6 +113,10 @@ def main():
     if not pages:
         print(f"No sheet PDFs found in {pdf_dir} for mark={args.mark}")
         return 1
+
+    expected = expected_pages(pdf_dir, args.mark)
+    if expected and expected[0] and expected[0] != len(pages):
+        print(f"WARNING: plan for {args.mark} expects {expected[0]} pages {expected[1]}, found {len(pages)} sheet PDFs")
 
     out = Path(args.out) if args.out else pdf_dir / f"P22-132.{args.mark}.Rev 2.GENERATED.pdf"
     book = fitz.open()

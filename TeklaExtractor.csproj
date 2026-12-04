@@ -18,6 +18,7 @@
     <Nullable>disable</Nullable>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
   </PropertyGroup>
 
   <!-- ========================= -->
@@ -100,6 +101,7 @@
     <Compile Remove="Services_Backup\**\*.cs" />
     <Compile Remove="Tools\**\*.cs" />
     <Compile Remove="Scripts\**\*.cs" />
+    <Compile Remove="scratch\**\*.cs" />
     <Compile Remove="_build_cast\**\*.cs" />
     <Compile Remove="temp.cs" />
     <Compile Remove="test.cs" />
