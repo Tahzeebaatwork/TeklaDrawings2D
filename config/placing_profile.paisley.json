@@ -1,13 +1,13 @@
 {
-  "_note": "Placing page (page 2) profile for the Paisley model. Frame margins are mm from the sheet edges, measured on the printed PDF. layoutName is the Tekla layout these margins belong to (fill in from Drawing Properties > Layout).",
-  "layoutName": "",
+  "_note": "Placing page (page 2) profile for the Paisley model. Frame values are SHEET mm from the sheet edges (not print mm: our PDFs print scaled 0.909 with a 19.65/12.65 offset). Layout WETCAST, size WETCAST_REINF_PLACING_METRIC, same frame as the Rev 2 PDFs (12.7 frame, column at 360.4, title top 59.9).",
+  "layoutName": "WETCAST / WETCAST_REINF_PLACING_METRIC",
   "frame": {
-    "left": 31.2,
-    "right": 31.2,
-    "bottom": 24.2,
-    "top": 24.2,
-    "columnFromRight": 84.4,
-    "titleTop": 67.2
+    "left": 12.7,
+    "right": 12.7,
+    "bottom": 12.7,
+    "top": 12.7,
+    "columnFromRight": 71.4,
+    "titleTop": 59.9
   },
   "title": {
     "drawnBy": "",

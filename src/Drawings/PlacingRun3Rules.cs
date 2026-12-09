@@ -46,10 +46,14 @@ namespace TeklaExtractor.Services
         /// <summary>Top of the title block inside the column.</summary>
         public double TitleTop;
 
-        /// <summary>The current Paisley placing layout (31.2 mm frame). Used when no profile gives the frame.</summary>
+        /// <summary>
+        /// The Paisley placing layout (WETCAST_REINF_PLACING_METRIC) in sheet mm: 12.7 mm frame, column at 360.4,
+        /// title top 59.9, the same as the Rev 2 PDFs. Used when no profile gives the frame. (Before 2026-12-04 this
+        /// was 31.2 / 24.2 / 84.4 / 67.2: measured on a PDF printed at 0.909, so print mm, not sheet mm.)
+        /// </summary>
         public static SheetFrame PlacingLayout(double sheetWidth, double sheetHeight)
         {
-            return FromMargins(sheetWidth, sheetHeight, 31.2, 31.2, 24.2, 24.2, 84.4, 67.2);
+            return FromMargins(sheetWidth, sheetHeight, 12.7, 12.7, 12.7, 12.7, 71.4, 59.9);
         }
 
         /// <summary>Frame from the layout's margins (mm from the sheet edges); the column width is measured from the right sheet edge.</summary>
@@ -70,6 +74,53 @@ namespace TeklaExtractor.Services
             + ", column from x " + PaperBox.F(ColumnLeft) + ", title top " + PaperBox.F(TitleTop);
     }
 
+    /// <summary>
+    /// GENERAL NOTES as a framed table in the right column, as in Rev 2 (W10-78 Rev 2 page 2: header row 4.7 mm,
+    /// 7 rows at 3.95 mm, label 1.5 mm from the left line, value 1.9 mm from the right line). Sheet mm, y up.
+    /// </summary>
+    public sealed class NotesTable
+    {
+        public const double HeaderMm = 4.7, RowMm = 3.95, LabelPad = 1.5, ValuePad = 1.9, GapAboveTitle = 3.0;
+
+        public PaperBox Outer;
+        /// <summary>The line under the header.</summary>
+        public double HeaderLineY;
+        public double HeaderCentreX, HeaderCentreY;
+        /// <summary>Row centres, row 1 at the top.</summary>
+        public double[] RowCentreY;
+        public double LabelLeft, ValueRight;
+
+        public static NotesTable At(SheetFrame f, int rows)
+        {
+            double bottom = f.TitleTop + GapAboveTitle, top = bottom + rows * RowMm + HeaderMm;
+            var t = new NotesTable
+            {
+                Outer = new PaperBox(f.ColumnLeft, f.Right, bottom, top),
+                HeaderLineY = top - HeaderMm,
+                HeaderCentreX = (f.ColumnLeft + f.Right) / 2.0,
+                HeaderCentreY = top - HeaderMm / 2.0,
+                RowCentreY = new double[rows],
+                LabelLeft = f.ColumnLeft + LabelPad,
+                ValueRight = f.Right - ValuePad
+            };
+            for (int i = 0; i < rows; i++) t.RowCentreY[i] = top - HeaderMm - (i + 0.5) * RowMm;
+            return t;
+        }
+
+        /// <summary>Problems with printed text boxes: outside the table, or a label and its value closer than 1 mm.</summary>
+        public List<string> Check(IList<PaperBox> labels, IList<PaperBox> values)
+        {
+            var problems = new List<string>();
+            foreach (PaperBox b in labels.Concat(values).Where(b => b != null))
+                if (b.MinX < Outer.MinX || b.MaxX > Outer.MaxX || b.MinY < Outer.MinY - 0.5 || b.MaxY > Outer.MaxY + 0.5)
+                    problems.Add("notes text outside the table (" + b + ")");
+            for (int i = 0; i < Math.Min(labels.Count, values.Count); i++)
+                if (labels[i] != null && values[i] != null && values[i].MinX - labels[i].MaxX < 1.0)
+                    problems.Add("notes row " + (i + 1) + ": label and value " + PaperBox.F(values[i].MinX - labels[i].MaxX) + " mm apart");
+            return problems;
+        }
+    }
+
     public sealed class ViewMove
     {
         public string View = "";
@@ -84,19 +135,31 @@ namespace TeklaExtractor.Services
         public const double SideFirstPaper = 30.0;
         public const double FrameGap = 2.0;
         public const double ViewGap = 4.0;
+        /// <summary>
+        /// Smallest gap between the elevation and the section, used only when <see cref="ViewGap"/> leaves the section
+        /// short of room (W10-78 run 2026-12-08 13:39: A-A 0.1 mm short after the outline dimensions moved out).
+        /// </summary>
+        public const double MinViewGap = 2.0;
         /// <summary>The view caption prints under the view.</summary>
         public const double CaptionMm = 8.0;
         /// <summary>Rev 2 leaders run 15-35 mm.</summary>
         public const double MaxLeader = 40.0;
         /// <summary>Clear space between a label and the wall, or a label and the first chain line.</summary>
         public const double LabelClear = 3.0;
+        /// <summary>
+        /// Band room past an outline dimension line (paper mm): its text 3, clear 3, a two-line label 8, clear 3.
+        /// The callout rows then reach past the line (W10-78 overall width 6.3 mm under the wall: band 23.3).
+        /// </summary>
+        public const double RowPastOutline = 17.0;
 
         /// <summary>
         /// Pitch of the bar chains in the cut views. A tag stack (framed label on one side of the line, count on the
         /// other) prints about 7 mm wide (W10-78 PDF 2026-12-03). 9 mm made A-A 8.6 mm too wide for the page
-        /// (9 chains on one side), so 8 mm: 1 mm clear between tag stacks.
+        /// (9 chains on one side), so 8 mm: 1 mm clear between tag stacks. 2026-12-08: 9 mm. With 2.4 mm text the tag
+        /// stacks collided at 8 mm (PDF 13:43); 15 chains (one mark per face, <see cref="PlacingPlanRules.FaceDuplicates"/>)
+        /// at 9 mm fit A-A between the elevation and the BOM column.
         /// </summary>
-        public const double CutChainPitch = 8.0;
+        public const double CutChainPitch = 9.0;
 
         /// <summary>
         /// Pitch of horizontal cut-view chains (END 2): their tag stack is the framed label above the line and the
@@ -149,8 +212,12 @@ namespace TeklaExtractor.Services
                 double sy = Clamp(top - section.MaxY, bottom - section.MinY, top - section.MaxY, sectionName + " height", problems);
                 PaperBox sv = section.Shift(0.0, sy);
                 double lo = left - sv.MinX;
-                if (sv.YOverlaps(e, ViewGap)) lo = Math.Max(lo, e.MaxX + ViewGap - sv.MinX);
                 double hi = right - sv.MaxX;
+                if (sv.YOverlaps(e, ViewGap))
+                {
+                    double gap = e.MaxX + ViewGap - sv.MinX > hi ? MinViewGap : ViewGap;
+                    lo = Math.Max(lo, e.MaxX + gap - sv.MinX);
+                }
                 double sx = Clamp((lo + hi) / 2.0, lo, hi, sectionName + " width", problems);
                 s = sv.Shift(sx, 0.0);
                 moves.Add(new ViewMove { View = sectionName, Dx = sx, Dy = sy, Before = section, After = s });
@@ -348,5 +415,163 @@ namespace TeklaExtractor.Services
             }
             return Math.Max(lo, Math.Min(hi, want));
         }
+    }
+
+    /// <summary>A face name to print on the elevation. Align: -1 = box max edge at X (or Y), 0 = centre, +1 = box min edge.</summary>
+    public sealed class FaceLabel
+    {
+        public string Text = "";
+        public double X, Y, Angle;
+        public int AlignX, AlignY;
+
+        public override string ToString() => Text + " at " + PaperBox.F(X) + "," + PaperBox.F(Y) + " align " + AlignX + "," + AlignY + (Angle != 0.0 ? " upright" : "");
+    }
+
+    /// <summary>
+    /// Engineer face names (decision of 2026-12-03, Rev 2 W10-78 positions): SIDE A just left of the wall, SIDE B just
+    /// right, both upright and centred on the wall height; END 1 above the top edge, END 2 under the bottom edge, centred
+    /// on the wall (moved clear of a cut symbol). Openings: doors only gives SIDE C on both jambs, inside the opening
+    /// and centred on its height, head not named; with windows, windows get SIDE C plus END 3 (head) and END 4 (sill),
+    /// doors SIDE D plus END 5 (head). All values paper mm in view-local coordinates.
+    /// </summary>
+    public static class FaceNames
+    {
+        public const double TextHeight = 2.4;
+        public const double SideGap = 1.0;
+        public const double EndGap = 3.0;
+        public const double JambInset = 2.0;
+        public const double CutClear = 12.0;
+        /// <summary>An opening whose bottom is this close to the wall bottom is a door (50 mm at 1:50).</summary>
+        public const double DoorBottom = 1.0;
+
+        public static readonly string[] Tokens = { "SIDE A", "SIDE B", "SIDE C", "SIDE D", "END 1", "END 2", "END 3", "END 4", "END 5" };
+
+        public static bool IsToken(string s) => Tokens.Contains((s ?? "").Trim());
+
+        public static List<FaceLabel> Plan(PaperBox wall, IList<PaperBox> openings, IList<double> cutXs)
+        {
+            var list = new List<FaceLabel>();
+            double midX = (wall.MinX + wall.MaxX) / 2.0, midY = (wall.MinY + wall.MaxY) / 2.0;
+            double endX = midX;
+            foreach (double cut in cutXs ?? new List<double>())
+                if (Math.Abs(endX - cut) < CutClear) { endX = cut + (midX >= cut ? CutClear : -CutClear); break; }
+            list.Add(new FaceLabel { Text = "SIDE A", X = wall.MinX - SideGap, Y = midY, Angle = 90.0, AlignX = -1, AlignY = 0 });
+            list.Add(new FaceLabel { Text = "SIDE B", X = wall.MaxX + SideGap, Y = midY, Angle = 90.0, AlignX = 1, AlignY = 0 });
+            list.Add(new FaceLabel { Text = "END 1", X = endX, Y = wall.MaxY + EndGap, AlignX = 0, AlignY = 1 });
+            list.Add(new FaceLabel { Text = "END 2", X = endX, Y = wall.MinY - EndGap, AlignX = 0, AlignY = -1 });
+            List<PaperBox> open = (openings ?? new List<PaperBox>()).OrderBy(o => o.MinX).ToList();
+            bool windows = open.Any(o => !IsDoor(o, wall));
+            foreach (PaperBox o in open)
+            {
+                bool door = IsDoor(o, wall);
+                string side = door && windows ? "SIDE D" : "SIDE C";
+                double oy = (o.MinY + o.MaxY) / 2.0, ox = (o.MinX + o.MaxX) / 2.0;
+                list.Add(new FaceLabel { Text = side, X = o.MinX + JambInset, Y = oy, Angle = 90.0, AlignX = 1, AlignY = 0 });
+                list.Add(new FaceLabel { Text = side, X = o.MaxX - JambInset, Y = oy, Angle = 90.0, AlignX = -1, AlignY = 0 });
+                if (door)
+                {
+                    if (windows) list.Add(new FaceLabel { Text = "END 5", X = ox, Y = o.MaxY - JambInset, AlignX = 0, AlignY = -1 });
+                }
+                else
+                {
+                    list.Add(new FaceLabel { Text = "END 3", X = ox, Y = o.MaxY - JambInset, AlignX = 0, AlignY = -1 });
+                    list.Add(new FaceLabel { Text = "END 4", X = ox, Y = o.MinY + JambInset, AlignX = 0, AlignY = 1 });
+                }
+            }
+            return list;
+        }
+
+        public static bool IsDoor(PaperBox o, PaperBox wall) => o.MinY <= wall.MinY + DoorBottom;
+
+        /// <summary>
+        /// Box a planned label will take (paper mm), for the dry run's callout obstacles. Measured on W10-78 at 2.4 mm:
+        /// 'SIDE A' 11.7 x 3.6, 'END 1' 10.6 x 3.6, so about 2.1 mm a character along and 1.5 x the height across.
+        /// </summary>
+        public static PaperBox Box(FaceLabel f)
+        {
+            double along = 2.1 * (f.Text ?? "").Length, across = 1.5 * TextHeight;
+            double w = f.Angle != 0.0 ? across : along, h = f.Angle != 0.0 ? along : across;
+            double x0 = f.AlignX < 0 ? f.X - w : f.AlignX > 0 ? f.X : f.X - w / 2.0;
+            double y0 = f.AlignY < 0 ? f.Y - h : f.AlignY > 0 ? f.Y : f.Y - h / 2.0;
+            return new PaperBox(x0, x0 + w, y0, y0 + h);
+        }
+
+        /// <summary>Move (dx, dy) that puts a label box where the plan wants it.</summary>
+        public static double[] Move(FaceLabel f, PaperBox box)
+        {
+            double dx = f.AlignX < 0 ? f.X - box.MaxX : f.AlignX > 0 ? f.X - box.MinX : f.X - (box.MinX + box.MaxX) / 2.0;
+            double dy = f.AlignY < 0 ? f.Y - box.MaxY : f.AlignY > 0 ? f.Y - box.MinY : f.Y - (box.MinY + box.MaxY) / 2.0;
+            return new[] { dx, dy };
+        }
+    }
+
+    /// <summary>
+    /// Text heights (paper mm) measured on Rev 2 W10-78 page 2 printed 1:1: every dimension, chain tag and callout
+    /// 9 pt, elevation caption and section letters 12 pt, cut-view captions 11.25 pt, scale line 7.5 pt. Our 1.8 mm
+    /// prints 6.8 pt (3.78 pt a mm), so 9 pt is 2.4 mm. The firm preset SP_REBAR_DIMProp_RT_Tag says 1.8; Rev 2 is
+    /// the benchmark.
+    /// </summary>
+    public static class TextRules
+    {
+        public const double AnnotationMm = 2.4;
+        public const double CaptionMm = 3.2;
+        public const double CutCaptionMm = 3.0;
+        public const double ScaleLineMm = 2.0;
+        public const double SectionLetterMm = 3.2;
+        /// <summary>Heights closer than this count as the same.</summary>
+        public const double Tolerance = 0.05;
+        /// <summary>Old annotation height (the macro presets), for scaling label boxes in a dry run.</summary>
+        public const double OldAnnotationMm = 1.8;
+
+        public static bool Same(double height, double want) => Math.Abs(height - want) <= Tolerance;
+
+        /// <summary>Caption line height: the first caption line (view name) on the elevation or a cut view, or the scale line.</summary>
+        public static double Caption(bool elevation, bool scaleLine) => scaleLine ? ScaleLineMm : elevation ? CaptionMm : CutCaptionMm;
+    }
+
+    /// <summary>Callout and chain tag text rules from Rev 2 W10-78.</summary>
+    public static class TagRules
+    {
+        /// <summary>Two bars of a bent mark this far apart in depth (model mm) sit one on each face.</summary>
+        public const double FaceGapMm = 20.0;
+        /// <summary>Rev 2 puts a jamb edge chain this far (paper mm) outside the outermost chain on that side.</summary>
+        public const double JambChainGap = 10.0;
+
+        /// <summary>
+        /// Where a bar chain inside the wall goes (paper mm, view x): <see cref="JambChainGap"/> past the outermost bar
+        /// chain on its side, or the first side slot (<paramref name="firstSlot"/> off the edge) when that side has no
+        /// bar chain. Outline dimensions do not count: on W10-78 the right height dimension sits 6 mm off the wall and the
+        /// callouts sit past it, so 10 mm past that dimension put 0073 over three callouts (real run 2026-12-07 18:41).
+        /// </summary>
+        public static double JambTarget(int side, double edge, IList<double> outsideBarLines, double firstSlot)
+        {
+            if (outsideBarLines == null || outsideBarLines.Count == 0) return edge + side * firstSlot;
+            double outer = side < 0 ? outsideBarLines.Min() : outsideBarLines.Max();
+            return outer + side * JambChainGap;
+        }
+        /// <summary>Outline dimensions sit this far (paper mm) past the outermost bar chain on their side, then stack at the same pitch.</summary>
+        public const double OutlineGap = 10.0;
+
+        /// <summary>
+        /// Line (paper mm, view axis) for the <paramref name="order"/>-th outline dimension (0 = nearest the wall) on a
+        /// side with bar chains at <paramref name="barLines"/>: <see cref="OutlineGap"/> past the outermost, then stacked.
+        /// </summary>
+        public static double OutlineTarget(int side, IList<double> barLines, int order)
+        {
+            double outer = side < 0 ? barLines.Min() : barLines.Max();
+            return outer + side * OutlineGap * (order + 1);
+        }
+
+        /// <summary>A chain's first or last number prints outside a short end space: room for it (paper mm).</summary>
+        public const double ChainEndText = 4.0;
+
+        /// <summary>Rev 2 prints "T. & B." instead of "x 2" when a bent mark has exactly one bar on each face.</summary>
+        public static bool TopAndBottom(IList<double> shapeDepths)
+        {
+            return shapeDepths != null && shapeDepths.Count == 2 && Math.Abs(shapeDepths[0] - shapeDepths[1]) >= FaceGapMm;
+        }
+
+        /// <summary>Rev 2 END view count tag: "5 x".</summary>
+        public static string CountTag(int n) => n.ToString(CultureInfo.InvariantCulture) + " x";
     }
 }

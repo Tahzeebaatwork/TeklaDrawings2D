@@ -116,8 +116,10 @@ namespace TeklaExtractor
                 && !HasFlag(args, "--placing-plan") && !HasFlag(args, "--placing-run1")
                 && !HasFlag(args, "--placing-run2")
                 && !HasFlag(args, "--placing-run3")
+                && !HasFlag(args, "--placing-pdf")
                 && !HasFlag(args, "--probe-selected")
-                && !HasFlag(args, "--probe-page");
+                && !HasFlag(args, "--probe-page")
+                && !HasFlag(args, "--placing-cut-test") && !HasFlag(args, "--placing-hidden-report");
 
             if (pdfOnly && !wantDrawings && !extractOnly && !wantDeep && !wantCorrect && !wantFloorWise && !wantGad && !wantCastUnits && !wantDrawingQa && !wantShop && !wantInventory && !wantCivil)
             {
@@ -177,6 +179,13 @@ namespace TeklaExtractor
                 return SelectionProbe.Run(tekla, Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"), FlagValue(args, "--tag"));
 
             // Read-only: handled before every command that can change a drawing.
+            if (HasFlag(args, "--placing-cut-test"))
+                return PlacingRun3.CutTest(tekla, FlagValue(args, "--mark"), FlagValue(args, "--x"),
+                    Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"), HasFlag(args, "--flip"));
+            if (HasFlag(args, "--placing-hidden-report"))
+                return PlacingHidden.Report(FlagValue(args, "--mark"), Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"));
+            if (HasFlag(args, "--placing-pdf"))
+                return PlacingPdf.Run(FlagValue(args, "--mark"), Path.Combine(baseDir, "Export", "pdf"));
             if (HasFlag(args, "--placing-run3"))
                 return PlacingRun3.Run(tekla, FlagValue(args, "--mark"), HasFlag(args, "--backup-done"), HasFlag(args, "--dry"),
                     Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"), HasFlag(args, "--points-test"), HasFlag(args, "--keep-open"));

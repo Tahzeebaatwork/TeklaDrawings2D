@@ -102,6 +102,21 @@ et48\Export\...`.
   - the END 2 10M-3120 chain has extra points;
   - the A-A lower tags read "2 x".
 
+## 2026-12-04: the layout already matches Rev 2 (print scale finding)
+
+- The notes table run saved page 2 at 12:46 (PASS). Backup before it: `D:\TEKLA_BACKUP\Paisley_Exam_20261204_124226_before_notes_table`.
+- Our PDFs print the sheet scaled 0.909 with a 19.65 / 12.65 mm offset; Rev 2 prints 1:1. Mapped back to the sheet, our layout (WETCAST / WETCAST_REINF_PLACING_METRIC) has the Rev 2 frame:
+  - 12.7 mm frame;
+  - column at 360.4;
+  - title top 59.9;
+  - same title rows.
+- Only the top table differs: Rev 2 has GENERAL NOTES where ours has CAST_UNIT_REBAR_MESH_NOTE.
+- The old `SheetFrame` constants (31.2 / 24.2 / 84.4 / 67.2) were print mm. They are now sheet mm (12.7 / 71.4 / 59.9), in `config/placing_profile.paisley.json` and as defaults.
+- The view box bottom now goes down to the Tekla view frame bottom, where the caption prints. (12:46 PDF: END 2 sat on "TOP IN FORM 1:50".)
+- The notes table is back at Rev 2 size: font 2.5, header 3.3, pads 1.5 / 1.9. Old tables at the print-mm place are found by label text or by a zone 20 mm wider.
+- `scratchpad/sheetpdf.py` finds the print transform from the sheet edge and gives sheet mm.
+- The user should print at 1:1 to compare with Rev 2.
+
 ## Later
 
 - W10-26 and W10-47 (page 3 rebar sections; sectionsProps still uses hardware settings).
@@ -114,3 +129,140 @@ et48\Export\...`.
 - Code: `D:\Github\TeklaDrawings2D_backup_*`, latest `_20261202_1230_run2`.
 
 All code changes on `feature1/tahseen` are uncommitted.
+
+## 2026-12-04 17:13: cut "A" experiment (`--placing-cut-test`, never saves)
+
+- The run passed: the cut moved from x 2560 to x 2080, and the page closed without saving.
+- When the cut moves, Tekla keeps all 18 A-A sets and all 36 bars. Nothing in A-A updates by itself, so moving the cut alone changes nothing on the page.
+- Rev 2 A-A labels (PyMuPDF, page 2), compared by length:
+  - Rev 2 does have the 1990 (0133 / 0153), 740 (0154) and 1830 (0145) chains. The earlier "extra chains because of the cut" finding was wrong.
+  - Rev 2 left side: 740, 15M-1990, 2570, 1830, 10M-5020, 15M-5020, 1430, 2440, plus one more 10M-1430 label at the far left.
+  - Rev 2 right side: 2440, 740, 15M-5020, 1830, 2570, 10M-1990.
+  - Our left side: 740 twice, 15M-2440, 15M-1990, 15M-5020, 10M-5020, 2570, 1830, 10M-1990, 1430.
+  - Our right side: 15M-2440, 15M-1990, 15M-5020, 2570, 1830, 10M-1990, 1430.
+- So the real difference is which side each chain goes on, and the duplicates. It is not where the cut is.
+- Next: a read-only report of each A-A chain's side and its bars' face position, to find the rule for which side a chain goes on.
+- Sweep of crossed bars per 10 mm cut interval: in `last_run.txt` of 17:13.
+- 2026-12-04 side report (`SideReport` in the cut test, read only):
+  - On our page, every A-A chain sits on its own bar's side: a bar on the +x face gets a RIGHT chain, a bar on the -x face gets a LEFT chain. That gives 8 LEFT + 9 RIGHT chains plus 1 outline set.
+  - Rev 2's left side holds the +x bars, including 0156 (10M-5020, a bar on the +x face only). So **Rev 2's A-A looks the other way (it is mirrored)**: Rev 2 left = our right.
+  - After mirroring, 14 of the 17 chains match by face.
+  - Rev 2 has no chain for 0133 on +x and none for 0153 on -x. The -x 0062 (10M-1430) is drawn far out on the other side, at the left edge.
+  - The rule for these 3 is not clear yet (0133 and 0153 sit at about the same height near the opening). Check W10-26 and W10-175 before writing a rule; REVIEW until then.
+
+## 2026-12-07: user PDF (1:1) compared with Rev 2
+
+- **The 2026-12-04 changes are lost.** The PDF still has the old unframed notes at x 349.5, and the model `.db1` was last saved 2026-12-03 18:50.
+  - The 12-04 `.dg` files (12:46, 15:31) exist, but the drawing list points to the 17:47 version.
+  - Run 3 has to be redone, then File > Save of the model.
+- Matches Rev 2:
+  - the BOM;
+  - the top and right elevation chains;
+  - the RB10M 0148 / 0073 edge chains;
+  - the END 2 dimensions. Rev 2 also has "713 794 400 300 2266 647", so the earlier "extra points" finding was wrong.
+  - the A-A chain lengths;
+  - the notes values.
+- Differs from Rev 2:
+  - Face labels are missing: SIDE A, SIDE B, SIDE C x2, END 1, END 2.
+  - The jamb chain (1284 / 320 / 5@360 / 71) should sit outside the left edge.
+  - Bent-bar callouts: Rev 2 prints "RB10M 0072 T. & B." where ours prints "x 2".
+  - The 10M-1830 callout is not in Rev 2.
+  - END 2 tags: every Rev 2 tag is a plain "N x". Ours has "x , N x" on the bottom 4. The earlier note asking for "x , N x" was wrong.
+  - END 2 chain order, from the view outward:
+    - top: Rev 2 has 10M-3120, 15M-3120, 10M-2460;
+    - bottom: Rev 2 has 10M-3370, 15M-3370, 10M-310, 10M-2460.
+  - A-A: Rev 2 is mirrored and its cut is at about x 2050-2080. Its tags read "x , N x"; ours read "N x".
+  - Title: Rev 2 has DRAWN BY SJN, ENGINEER HR, their dates and revision 2.
+  - Top table: Rev 2 has GENERAL NOTES at the top and no MIN. COVER table.
+- 2026-12-07 12:55: Run 3 was redone and passed. The page was saved and read back OK, and the model was saved at 12:56:03, after the drawing (12:55:42). The notes table is at 360.4..419.1 x 62.9..95.3 with 6 of 7 values (volume blank). Backup before the run: `D:\TEKLA_BACKUP\Paisley_Exam_20261207_124820_before_run3_redo`.
+- 2026-12-07 Run 3 batch 3 (coded, built; offline `run3_test` 65/65 pass; not run yet):
+  - 2b: an elevation edge chain whose line is inside the wall (the jamb chain) moves 10 mm past the outermost chain on its up side.
+  - 2c: END view bar chains get a plain "N x" lower tag, where N is the shape count of the linked bars. Lines are put back afterwards.
+  - 2d: bent-bar callouts with exactly one bar on each face (depth gap ≥ 20 mm) print "T. & B." instead of "x 2".
+  - 2e: face names (`FaceNames` in `PlacingRun3Rules.cs`), placed from the main part outline and `FindWallOpenings` (now internal). Labels are 2.4 mm Arial and are placed by their box.
+  - `ViewBox` allows 4 mm of text past the start of each chain (the END 2 "86" printed 1.3 mm over the frame).
+  - `CheckAll` checks all four steps.
+- Rev 2 A-A tags are mixed ("x , 2 x", "2 x , x", "2 x"), so they are left as they are.
+
+### 2026-12-07 16:17 batch 3 dry run: PASS
+- jamb chains: 0073 "x , 10 x" (inside the wall at 87.8) moves right to 118.7; 0148 "x , 7 x" (at 45.7) moves left to -40. Same sides as Rev 2.
+- END 2 lower tags to "N x": 5, 8, 1, 1, 5, 8, 1. Same set as Rev 2.
+- T. & B.: 4 callouts (0072 x2, 0074 x2). Same as Rev 2.
+- face names: 6 planned (SIDE A/B, END 1/2, SIDE C x2). END 1/2 move 12 mm off cut A, which sits at the wall centre (51.2).
+- backup: D:\TEKLA_BACKUP\Paisley_Exam_20261207_161858_before_run3_batch3 (model .db1 12:56:03)
+
+### 2026-12-07 18:41 batch 3 real run: FAIL (nothing saved, drawing closed without saving)
+- Tags, jamb chains, END 2 "N x", T. & B. and face names all applied and checked ok; the callout step then failed: "callout labels would overlap (2)".
+- Cause 1: the 0073 jamb chain went 10 mm past the right **height dimension** (108.7, 6 mm off the wall) to 118.7, right on the three right callouts (0030, 0153, 0133 at ~120). Fix: only bar chains count as "outermost"; with no bar chain on that side the jamb goes to the first side slot (edge + 30 = 132.4), same as the left 0148 at -30. Rule `TagRules.JambTarget`.
+- Cause 2: the dry run did not see it. Dry callout plan now gets the jamb moves and the planned face-name boxes (`FaceNames.Box`, ~2.1 mm a character x 3.6) as obstacles.
+- SIDE C labels overlap the current RB25M 0138 and RS10M 0062 callouts; the planner moves those.
+- Build ok, run3_test 70/70. Backup 16:18 still valid (nothing saved since).
+
+### 2026-12-07 18:45 dry run: FAIL (good catch, nothing changed)
+- 0073 now goes to 132.4 (first slot). Dry plan now sees the face names: SIDE C hits RB25M 0138 and RS10M 0062; the full re-plan still left 1 overlap.
+- Change: callouts that clash now (with the 0.8 mm pad) are re-planned alone, the others stay fixed; the better of that and the full re-plan is used. On a remaining overlap the log now names the pair ("OVERLAP ...").
+
+### 2026-12-07 18:55 dry run: FAIL, cause found
+- Last overlap: RB25M 0138 (tip 65.4,-27.8, inside the door) placed on chain 2 = the overall width outline dimension, line 6.3 mm under the wall. The below band (20 mm, rows to 13.25) had no row past that line (needs 13.85).
+- Fix: above/below with no bar chain, the band widens to reach past an outline line (`RowPastOutline` 17 mm), so 0138 can sit under the overall dimension (Rev 2 also has 0138 under the wall).
+- The log now names each obstacle and counts clear spots for a label that still overlaps.
+
+### 2026-12-07 19:15 PDF check
+- The 19:15 PDF is still the old page: batch 3 was only dry-run (19:04 PASS); no real run logged.
+- The "Rev 2" the user sent is FOR FABRICATION\OLD (md5 e903..., END 2 "x , N x", mark 0075). User confirmed benchmark = FOR FABRICATION\P22-132.W10-78.Rev 2.pdf (md5 c329..., END 2 "N x", mark 0148). Batch 3 stays.
+- Backup before the real run: D:\TEKLA_BACKUP\Paisley_Exam_20261207_192138_before_run3_batch3c
+
+### 2026-12-07 19:22 batch 3 real run: PASS, drawing saved — model NOT yet saved (.db1 19:15:02)
+- All step checks ok; REVIEW 2 leaders > 40 mm, 1 crossing.
+- Rev 2 FOR FABRICATION page 2 right column: GENERAL NOTES at top (y 12.7..45), BOM under it, no MIN. COVER box. Ours: layout's MIN. COVER table on top, notes above the title block. Layout table; API cannot move it -> user decision (layout editor or leave).
+- New read-only diff: scratchpad `diff_rev2.py` (self-check 0/0). Baseline on the 19:15 (pre-batch-3) PDF: drawing missing 35 / extra 45, column missing 7 / extra 4 (names, dates, rev, weight, volume). Some counts are text-split noise ("10M - " + "1990").
+
+### 2026-12-08 Phase 1: 1:1 black-and-white PDF export by code
+- Tekla 2026 `DPMPrinterAttributes` (reflection): PaperSize Auto/A0..A5 only, ScalingMethod Auto/Scale, ScaleFactor, ColorMode Color/BlackAndWhite/GreyScale; no pen table, no named settings. Pen widths come from `<user>_PdfPrintOptions.xml` (ours `fo_`: 153->0, 160->1, 162->2, GreyScale; Rev 2 `SP_11x17`: 153->3, 160/161/163/155->2, 162->5, 165->4, 164->1).
+- Rev 2 measured: dims/rebar 0.2 mm, wall outline 0.3, frame/tables 0.5; annotations 9 pt (~2.4 mm), captions 12 / 11.25 pt, "1:50" 7.5 pt; ~9.1k dashed segments (ours 0.1/0.2 mm, 6.8 pt, ~5.2k).
+- New `src/Drawings/PlacingPdf.cs`: `PdfPrint.OneToOne` (Scale 1, BlackAndWhite, Landscape, paper Auto) used by `DrawingGenerator.PrintToFile` and the post-processor print too; new read-only `--placing-pdf --mark <PIECE>` prints the placing page to `Export\pdf\<piece>_p<N>_<ts>.pdf`, closes without saving.
+- Next: user saves the model, runs --placing-pdf; check 1:1, B&W, batch 3 items, line weights (pen table decision: user options file vs akit macro loading SP_11x17).
+
+### 2026-12-08 --placing-pdf: no file from the API print
+- 3 runs: PrintDrawing returned true for Scale/Auto x B&W/Color (incl. the 12-01 working Auto+Color), but no PDF was written anywhere (Export\pdf, Downloads, model folder). Tekla logs show nothing about printing. Drawing closed without saving; nothing changed.
+- The 12-01 code-printed PDF (Export\CivilDrawings\new with macros\PDF\W10-78_-_2.pdf) was 457 x 305 mm (not 1:1).
+- Decision proposed: print manually from Tekla's Print drawings dialog with SP_11x17 loaded (gives Rev 2 pens + 1:1); keep the API exporter for later (macro route). Move on to Phase 2 (text sizes, hidden lines).
+
+### 2026-12-08 batch 4 step 1: text heights (coded, not run)
+- Focus: drawing content first; PDF printing parked (manual print for now).
+- `TextRules` (PlacingRun3Rules.cs): annotations 2.4 mm (Rev 2 9 pt), elevation caption 3.2, cut captions 3.0, scale line 2.0, section letters 3.2.
+- `MarkFont()` in Run 2 and Run 3: 1.8 -> 2.4 mm.
+- Run 3 step 2f `TextSizes`: every dimension set (text + 6 tags), every mark, view captions (TagA1/TagA2), section mark tags, all views; commit, re-read, check, put dimension lines back (up to 3 passes). In CheckAll too.
+- Callout boxes: cap 26 x 7 grows by 2.4/1.8; a dry run scales the current boxes the same way.
+- Build ok; run3_test 73/73 (project file recreated in the scratchpad).
+
+### 2026-12-08 dry run 12:37: 11 overlaps with 2.4 mm callouts (fixed in code, not run)
+- Cause: 2.4 mm callout boxes (18.6-22.9 x 9.7 mm) did not fit the 17.7 mm side gaps / 10.2 mm top gap, because the outline dimensions sat 6.3 mm off the wall, inside the bar chains.
+- Fix (follows Rev 2: outline dims outermost): new Run 3 step 2b' `OutlineShifts`. On each side that has bar chains, the outline sets move to `TagRules.OutlineTarget` = outermost bar chain + 10 mm x (order+1). Commit, re-read, check; CheckAll adds "outline chains still inside the bar chains". The dry run feeds these moves to the callout planner and the view-layout width.
+- SideFirstPaper unchanged. Build ok; run3_test 75/75.
+- 13:34 dry run: RESULT PASS. 3 outline moves (left -6.3 to -50, right 108.7 to 142.4, top 41.1 to 79.3); text heights off: 34 sets, 14 marks, 3 captions, 1 section mark; callouts overlaps 0, crossings 1, longest 40.1 mm.
+- Backup D:\TEKLA_BACKUP\Paisley_Exam_20261208_133526_before_run3_batch4a (model saved 12:17:11). Next: real run.
+- 13:39 real run: RESULT FAIL at view layout, nothing saved (closed without saving). All steps before passed (outline ok, text heights ok, callouts overlaps 0 crossings 0, longest 40.5 mm). A-A section 140.5 mm wide was 0.1 mm short: the outline moves made the elevation 10 mm wider on the right, and the dry run only allowed for the left.
+- Fix: `MinViewGap` 2 mm between the elevation and the section, used only when the 4 mm `ViewGap` leaves no room; the dry run now widens the elevation on the right too for a right outline move. run3_test 77/77, build ok.
+- 13:43 real run: RESULT PASS, saved (drawing .dg 13:43:17), check after reopen ok (43 kept, 6 outline). Callouts overlaps 0, crossings 0, longest 40.5 mm (1 REVIEW over 40). A-A moved to x 217..357.5 (2 mm gap). Model .db1 still 12:17:11: File > Save pending.
+
+### 2026-12-08 A-A step 1a: flip test (coded, not run)
+- Model saved 13:51:20 after the 13:43 run 3.
+- PDF 13:43 vs Rev 2: A-A tags at 2.4 mm collide at the 8 mm pitch and print 0.9 mm past the top frame (TagAllowance 20 is for 1.8 mm text); 17 bar chains vs Rev 2 15.
+- `--placing-cut-test --mark X --flip` (never saves): swaps the section mark's left/right points, commits, logs the cut points and A-A view axes before/after and the full side report after; closes without saving.
+- Agreed next (1b/1c, after the test): one chain per face for two marks with the same wall span (±5 mm) on both faces (larger bar on +x; then length, then position mark; REVIEW); CutChainPitch 9; TagAllowance x 2.4/1.8.
+- 13:56 flip test: PASS, nothing saved. Tekla took the swapped cut points but A-A did not change (view axes x 0,-1,0 before and after, same 18 sets and sides). A real mirror needs a new section view (loses the macro chains): later, separate never-save test.
+- 1b/1c (coded, not run): `PlacingPlanRules.FaceDuplicates` (cut views): two marks with one bar on each face over the same wall span (±5 mm) get one chain per face; order diameter, length, position mark; the first keeps +, the second keeps -. The plan marks the other chain DELETE (run 1 deletes it) and never ADDs it. W10-78: drop 0133 on + and 0153 on -, as Rev 2. CutChainPitch 8 -> 9. ViewBox tag room x 2.4/1.8. run3_test 79/79, build ok.
+- Run order: --placing-plan (check 2 DELETE in A-A only), backup, --placing-run1, --placing-run3 --dry, --placing-run3.
+- 17:33 --placing-plan: PASS. DELETE 2, both A-A (set 9 0133 +x, set 12 0153 -x); END 2 untouched (7 KEEP, 1 LEAVE); KEEP 41, LEAVE 6. Model saved 17:19. Backup D:\TEKLA_BACKUP\Paisley_Exam_20261208_173426_before_run1_aa15.
+- 17:35 run 1: PASS, deleted A-A set 9 (0133 +x) and set 12 (0153 -x), saved, reopen check ok (keep 41, leave 6). A-A now 15 bar chains.
+- 17:35 run 3 dry: PASS. 13 A-A chains to the 9 mm pitch (sides 13.2..58.2 / 13.2..67.2, narrower than before); A-A box top 271.4 with the bigger tag room, moved down 6.7 to 264.7; callouts overlaps 0, longest 38.5 mm. Backup D:\TEKLA_BACKUP\Paisley_Exam_20261208_173554_before_run3_aa15.
+- 17:36 run 3: PASS, saved, reopen ok (41 kept, 6 outline). A-A 15 chains at 9 mm, x 219.5..357, top text at 18.5 mm from the sheet top (frame 12.7): inside. Callouts overlaps 0, crossings 0, longest 38.5 mm. Model .db1 still 17:19: File > Save pending.
+
+### 2026-12-08 batch 4 step: hidden lines (report coded, not run)
+- User saved the model after the 17:36 run.
+- API (reflection, Tekla 2026): Part.PartAttributes DrawHiddenLines / DrawOwnHiddenLines / VisibleLines / HiddenLines / OwnHiddenLines; every ReinforcementBase attributes class has HideLinesHiddenByPart, HideLinesHiddenByReinforcement, VisibleLines, HiddenLines, ReinforcementVisibility, ReinforcementRepresentation.
+- New read-only `--placing-hidden-report --mark X` (src/Drawings/PlacingHidden.cs): per view, parts and bars grouped by these settings; closes without saving. Fix comes after the user reviews it.
+- 17:49 report run: FAIL 'Ambiguous match found' (Attributes is re-declared with new on the bar classes), nothing saved. Fixed: property looked up from the object's own type down to its bases (DeclaredOnly). Build ok.
+- 17:51 report: PASS, nothing saved. All 3 views the same: parts DrawHiddenLines=True, DrawOwnHiddenLines=True (hidden SlashedLine); bars (26 groups + 10 singles per view) HideLinesHiddenByPart=False already, HideLinesHiddenByReinforcement=True, DoubleLine, visibility All.
+- Dashed path items by view (PyMuPDF, ours 17:36 vs Rev 2): elevation 3121 vs 3460; END 2 1072 vs 2902; A-A 1118 vs 3017. So the gap is in the cut views. HideLinesHiddenByPart=false would change nothing; the lever is HideLinesHiddenByReinforcement (bars behind bars), proposed false on END 2 and A-A bars only.

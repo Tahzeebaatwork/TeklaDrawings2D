@@ -109,6 +109,7 @@ namespace TeklaExtractor.Services
         {
             var bars = v.Bars.ToDictionary(b => b.Id);
             var chained = new HashSet<int>();
+            Dictionary<int, string> faceDuplicates = FaceDuplicates(v);
             foreach (PlanSet s in v.Sets)
             {
                 if (s.BarIds.Count == 0)
@@ -127,6 +128,8 @@ namespace TeklaExtractor.Services
                 string what = "set " + s.Index + " " + Describe(bar) + " " + Spacing(s);
                 if (!IsStraight(bar))
                     actions.Add(new PlanAction { View = Name(v), Action = Review, SetIndex = s.Index, BarId = bar.Id, What = what, Why = "bent bar" });
+                else if (z >= IntoView && faceDuplicates.TryGetValue(bar.Id, out string dup))
+                    actions.Add(new PlanAction { View = Name(v), Action = Delete, SetIndex = s.Index, BarId = bar.Id, What = what, Why = dup });
                 else if (z >= IntoView)
                     actions.Add(new PlanAction { View = Name(v), Action = Keep, SetIndex = s.Index, BarId = bar.Id, What = what, Why = "bars run into this view" });
                 else if (z <= InPlane)
@@ -134,12 +137,62 @@ namespace TeklaExtractor.Services
                 else
                     actions.Add(new PlanAction { View = Name(v), Action = Review, SetIndex = s.Index, BarId = bar.Id, What = what, Why = "bars are at an angle (z=" + z.ToString("0.00", CultureInfo.InvariantCulture) + ")" });
             }
-            foreach (PlanBar bar in v.Bars.Where(b => IsStraight(b) && DepthShare(b) >= IntoView && !chained.Contains(b.Id)))
+            foreach (PlanBar bar in v.Bars.Where(b => IsStraight(b) && DepthShare(b) >= IntoView && !chained.Contains(b.Id) && !faceDuplicates.ContainsKey(b.Id)))
                 actions.Add(new PlanAction
                 {
                     View = Name(v), Action = AddChain, BarId = bar.Id, What = Describe(bar),
                     Why = "bars run into this view but have no chain", Label = Size(bar) + " - " + Length(bar)
                 });
+        }
+
+        /// <summary>Two marks count as the same wall span when both ends along the wall agree within this (model mm).</summary>
+        public const double FaceSpanTolerance = 5.0;
+
+        /// <summary>
+        /// Cut views: bars whose chain Rev 2 leaves out (W10-78 A-A, 2026-12-08). When two marks each have one bar on
+        /// both faces over the same wall span (both ends within <see cref="FaceSpanTolerance"/>), Rev 2 dimensions one
+        /// mark per face: 0153 (15M-1990) on +x and 0133 (10M-1990) on -x, not both on both. The first mark, by
+        /// diameter, then length (both largest first), then position mark, keeps its +face bar; the second keeps its
+        /// -face bar. Three or more such marks are left alone. Faces are the sides of the wall's thin direction
+        /// (the outline box's shorter side). Returns bar id to the reason.
+        /// </summary>
+        public static Dictionary<int, string> FaceDuplicates(PlanView v)
+        {
+            var result = new Dictionary<int, string>();
+            double[] ob = OutlineBox(v);
+            if (ob == null) return result;
+            int across = ob[1] - ob[0] <= ob[3] - ob[2] ? 0 : 1;
+            List<PlanBar> into = v.Bars.Where(b => IsStraight(b) && DepthShare(b) >= IntoView && b.Shapes.Count > 0).ToList();
+            if (into.Count == 0) return result;
+            double Across(PlanBar b) => b.Shapes.SelectMany(sh => sh).Average(p => p[across]);
+            // Middle of the bar layers (A-A W10-78: bars at x -76.7 and +76.7, outline set -127..25).
+            double mid = (into.Min(Across) + into.Max(Across)) / 2.0;
+            int Face(PlanBar b)
+            {
+                double c = Across(b);
+                return Math.Abs(c - mid) < 1.0 ? 0 : Math.Sign(c - mid);
+            }
+            var marks = new List<Tuple<string, PlanBar, PlanBar, double, double>>();
+            foreach (IGrouping<string, PlanBar> g in into.GroupBy(b => b.Position ?? "", StringComparer.Ordinal))
+            {
+                List<PlanBar> plus = g.Where(b => Face(b) > 0).ToList(), minus = g.Where(b => Face(b) < 0).ToList();
+                if (plus.Count != 1 || minus.Count != 1 || g.Count() != 2) continue;
+                List<double> zs = g.SelectMany(b => b.Shapes).SelectMany(sh => sh).Select(p => p.Length > 2 ? p[2] : 0.0).ToList();
+                marks.Add(Tuple.Create(g.Key, plus[0], minus[0], zs.Min(), zs.Max()));
+            }
+            bool Same(Tuple<string, PlanBar, PlanBar, double, double> a, Tuple<string, PlanBar, PlanBar, double, double> b)
+                => Math.Abs(a.Item4 - b.Item4) <= FaceSpanTolerance && Math.Abs(a.Item5 - b.Item5) <= FaceSpanTolerance;
+            foreach (var m in marks)
+            {
+                List<Tuple<string, PlanBar, PlanBar, double, double>> group = marks.Where(o => Same(m, o)).ToList();
+                if (group.Count != 2) continue;
+                List<Tuple<string, PlanBar, PlanBar, double, double>> order = group
+                    .OrderByDescending(o => Diameter(o.Item2)).ThenByDescending(o => Length(o.Item2)).ThenBy(o => o.Item1, StringComparer.Ordinal).ToList();
+                string pair = order[0].Item1 + " / " + order[1].Item1;
+                if (m == order[0]) result[m.Item3.Id] = "same wall span as " + pair + " on both faces: one mark per face, this one on the + face only";
+                else result[m.Item2.Id] = "same wall span as " + pair + " on both faces: one mark per face, this one on the - face only";
+            }
+            return result;
         }
 
         private static void PlanFront(PlanView v, bool combined, List<PlanAction> actions)

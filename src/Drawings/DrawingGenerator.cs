@@ -427,19 +427,8 @@ namespace TeklaExtractor.Services
 
                 if (outputType == DotPrintOutputType.PDF)
                 {
-                    var dpm = new DPMPrinterAttributes
-                    {
-                        OutputType = DotPrintOutputType.PDF,
-                        PaperSize = DotPrintPaperSize.Auto,
-                        ScalingMethod = DotPrintScalingType.Auto,
-                        Orientation = DotPrintOrientationType.Landscape,
-                        ColorMode = DotPrintColor.Color,
-                        OutputFileName = path,
-                        OpenFileWhenFinished = false,
-                        NumberOfCopies = 1,
-                        PrintToMultipleSheet = DotPrintToMultipleSheet.Off,
-                        PrinterName = string.IsNullOrWhiteSpace(printerName) ? "TS PDF Writer" : printerName,
-                    };
+                    // Rev 2 is printed 1:1 in black and white (shared with --placing-pdf).
+                    DPMPrinterAttributes dpm = PdfPrint.OneToOne(path, printerName);
                     try { if (!SkipUpdateBeforePrint) _drawingHandler.UpdateDrawing(drawing); } catch { }
                     bool openedPdf = false;
                     try { openedPdf = _drawingHandler.SetActiveDrawing(drawing, false); } catch { }

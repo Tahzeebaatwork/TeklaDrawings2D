@@ -1287,7 +1287,7 @@ public partial class PrecastDimensionPostProcessor
 	/// Doors and windows only: cuts through the full wall thickness, at least 700 x 700 mm. Overlapping cuts
 	/// (opening plus its reveal) count once, using the smallest. {minX, maxX, minY, maxY} in view coordinates.
 	/// </summary>
-	private static List<double[]> FindWallOpenings(View view, Tekla.Structures.Model.Part part, double minX, double maxX, double minY, double maxY)
+	internal static List<double[]> FindWallOpenings(View view, Tekla.Structures.Model.Part part, double minX, double maxX, double minY, double maxY)
 	{
 		const double minOpening = 700.0;
 		var found = new List<double[]>();

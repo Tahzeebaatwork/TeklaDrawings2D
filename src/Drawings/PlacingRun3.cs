@@ -26,6 +26,7 @@ namespace TeklaExtractor.Services
         private const string Tag = "[Run3]";
         private const double TagAllowance = 20.0;
         private const double DefaultTopBand = 30.0, DefaultBottomBand = 20.0;
+        // Rev 2 prints the notes at about 2.5 mm in its 58.7 mm column (the same column as ours, in sheet mm).
         private const double NotesFont = 2.5;
         private const string DefaultAir = "4% TO 7%";
         private const string ChainPreset = "SP_REBAR_DIMProp_RT_Tag";
@@ -120,6 +121,103 @@ namespace TeklaExtractor.Services
                     Log("check tags and side chains: ok");
                 }
 
+                // 2b: jamb chain out of the wall (after the side push, so it lands past the pushed chains)
+                Dictionary<int, double> jambs = JambChains(page, front, dry ? shifts : null, Log);
+                if (!dry && jambs.Count > 0)
+                {
+                    foreach (KeyValuePair<int, double> j in jambs)
+                    {
+                        StraightDimensionSet set = page.Sets[front][j.Key];
+                        set.Distance = set.Distance + j.Value;
+                        if (!set.Modify()) throw new InvalidOperationException("Tekla refused to move jamb chain " + j.Key);
+                    }
+                    if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the jamb chain step");
+                    page = Page.Read(model, drawing);
+                    if (JambChains(page, front, null, null).Count > 0) throw new InvalidOperationException("the jamb chain is still inside the wall");
+                    Log("check jamb chains: ok");
+                }
+
+                // 2b': outline dimensions outside the bar chains (after the jamb move, so they land past it)
+                var pendingBars = new Dictionary<int, double>();
+                if (dry)
+                {
+                    foreach (KeyValuePair<int, double> kv in shifts) pendingBars[kv.Key] = kv.Value;
+                    foreach (KeyValuePair<int, double> kv in jambs) pendingBars[kv.Key] = (pendingBars.TryGetValue(kv.Key, out double had) ? had : 0.0) + kv.Value;
+                }
+                Dictionary<int, double> outlineMoves = OutlineShifts(page, front, dry ? pendingBars : null, Log);
+                if (!dry && outlineMoves.Count > 0)
+                {
+                    foreach (KeyValuePair<int, double> o in outlineMoves)
+                    {
+                        StraightDimensionSet set = page.Sets[front][o.Key];
+                        set.Distance = set.Distance + o.Value;
+                        if (!set.Modify()) throw new InvalidOperationException("Tekla refused to move outline chain " + o.Key);
+                    }
+                    if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the outline chain step");
+                    page = Page.Read(model, drawing);
+                    if (OutlineShifts(page, front, null, null).Count > 0) throw new InvalidOperationException("outline chains are still inside the bar chains");
+                    Log("check outline chains: ok");
+                }
+
+                // 2c: END view count tags "N x". A tag change can move dimension lines (A-A flip, 2026-12-03): put them back.
+                Dictionary<string, double> linesBeforeEndTags = SectionLines(page, true);
+                int endTags = EndViewTags(page, front, dry, Log);
+                if (!dry && endTags > 0)
+                {
+                    if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the END view tag step");
+                    page = Page.Read(model, drawing);
+                    if (EndViewTags(page, front, true, null) > 0) throw new InvalidOperationException("END view tags did not take 'N x'");
+                    for (int pass = 1; RestoreSectionLines(page, linesBeforeEndTags, Log, true) > 0; pass++)
+                    {
+                        if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the END view line step");
+                        page = Page.Read(model, drawing);
+                        if (pass >= 3 && RestoreSectionLines(page, linesBeforeEndTags, null, true) > 0)
+                            throw new InvalidOperationException("dimension lines did not go back after the END view tag step");
+                        if (pass >= 3) break;
+                    }
+                    Log("check END view tags and lines: ok");
+                }
+
+                // 2d: "T. & B." on bent-bar callouts with one bar on each face
+                int tb = TopAndBottomCallouts(page, front, dry, Log);
+                if (!dry && tb > 0)
+                {
+                    if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the T. & B. step");
+                    page = Page.Read(model, drawing);
+                    if (TopAndBottomCallouts(page, front, true, null) > 0) throw new InvalidOperationException("callouts did not take T. & B.");
+                    Log("check T. & B. callouts: ok");
+                }
+
+                // 2e: face names (before the callouts, which then keep clear of them)
+                var plannedFaces = new List<double[]>();
+                int faces = FaceLabels(model, drawing, page, front, dry, Log, plannedFaces);
+                if (!dry && faces > 0)
+                {
+                    page = Page.Read(model, drawing);
+                    if (FaceLabels(model, drawing, page, front, true, null) > 0) throw new InvalidOperationException("face names are not all in place");
+                    Log("check face names: ok");
+                }
+
+                // 2f: text heights (before the callouts, whose boxes grow with the text). A tag change can move
+                // dimension lines (2026-12-03): measure all views before and put the lines back.
+                Dictionary<string, double> linesBeforeText = SectionLines(page, true);
+                int texts = TextSizes(page, front, dry, Log);
+                if (!dry && texts > 0)
+                {
+                    if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the text height step");
+                    page = Page.Read(model, drawing);
+                    if (TextSizes(page, front, true, null) > 0) throw new InvalidOperationException("text heights did not take");
+                    for (int pass = 1; RestoreSectionLines(page, linesBeforeText, Log, true) > 0; pass++)
+                    {
+                        if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the line step after the text heights");
+                        page = Page.Read(model, drawing);
+                        if (pass >= 3 && RestoreSectionLines(page, linesBeforeText, null, true) > 0)
+                            throw new InvalidOperationException("dimension lines did not go back after the text height step");
+                        if (pass >= 3) break;
+                    }
+                    Log("check text heights and lines: ok");
+                }
+
                 // 1c (section chain points onto the bar line) is NOT run: rebuilding a chain left a magenta '?' point
                 // and moved the chain (points test 2026-12-02, saved by mistake on W10-78). Report only.
                 AlignSectionPoints(page, true, false, Log);
@@ -169,7 +267,17 @@ namespace TeklaExtractor.Services
                 if (!dry && symbols > 0 && !drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the section symbol step");
 
                 // 3: callouts
-                List<Callout> callouts = PlanCallouts(page, front, dry ? shifts : new Dictionary<int, double>(), Log, reviews);
+                // Dry run: the callouts must also see the jamb moves and the face names still to place (the 2026-12-07
+                // dry run passed with 0 overlaps, the real run then failed on both).
+                var pendingSets = new Dictionary<int, double>();
+                if (dry)
+                {
+                    foreach (KeyValuePair<int, double> kv in shifts) pendingSets[kv.Key] = kv.Value;
+                    foreach (KeyValuePair<int, double> kv in jambs) pendingSets[kv.Key] = (pendingSets.TryGetValue(kv.Key, out double had) ? had : 0.0) + kv.Value;
+                    foreach (KeyValuePair<int, double> kv in outlineMoves) pendingSets[kv.Key] = (pendingSets.TryGetValue(kv.Key, out double had2) ? had2 : 0.0) + kv.Value;
+                }
+                double textScale = dry && texts > 0 ? TextRules.AnnotationMm / TextRules.OldAnnotationMm : 1.0;
+                List<Callout> callouts = PlanCallouts(page, front, pendingSets, Log, reviews, dry ? plannedFaces : null, textScale);
                 if (!dry)
                 {
                     foreach (Callout c in callouts)
@@ -190,7 +298,15 @@ namespace TeklaExtractor.Services
                 // 5: view layout
                 if (!dry) page = Page.Read(model, drawing);
                 double pendingLeft = dry && shifts.Count > 0 ? shifts.Values.Max() / Math.Max(1.0, page.View(front).Scale) : 0.0;
-                List<ViewMove> moves = LayoutViews(page, front, frame, pendingLeft, Log);
+                // Dry run: a jamb chain going left lands past the outermost left chain (2b, not applied yet).
+                if (dry && jambs.Keys.Any(i => page.View(front).Sets.First(x => x.Index == i).Up[0] < 0)) pendingLeft += TagRules.JambChainGap;
+                // Dry run: a left outline dimension goes past the outermost left bar chain (2b').
+                if (dry && outlineMoves.Keys.Any(i => { PlanSet o = page.View(front).Sets.First(x => x.Index == i); return Math.Abs(o.Up[0]) >= 0.9 && o.Up[0] < 0; }))
+                    pendingLeft += TagRules.OutlineGap;
+                // Dry run: a right outline dimension goes past the outermost right bar chain (2b').
+                double pendingRight = dry && outlineMoves.Keys.Any(i => { PlanSet o = page.View(front).Sets.First(x => x.Index == i); return Math.Abs(o.Up[0]) >= 0.9 && o.Up[0] > 0; })
+                    ? TagRules.OutlineGap : 0.0;
+                List<ViewMove> moves = LayoutViews(page, front, frame, pendingLeft, pendingRight, Log);
                 if (!dry)
                 {
                     foreach (ViewMove m in moves.Where(m => Math.Abs(m.Dx) > 0.05 || Math.Abs(m.Dy) > 0.05))
@@ -209,7 +325,12 @@ namespace TeklaExtractor.Services
 
                 // 6: general notes
                 string[] notes = NotesRows(model, drawing, Log);
-                if (!dry)
+                if (dry)
+                {
+                    NotesTable planned = NotesTable.At(frame, NoteLabels.Length);
+                    Log("notes table will go to " + planned.Outer + " (" + NotesObjects(sheet, frame).Count + " old notes objects to replace)");
+                }
+                else
                 {
                     PlaceNotes(drawing, sheet, frame, notes, Log);
                     page = Page.Read(model, drawing);
@@ -507,6 +628,540 @@ namespace TeklaExtractor.Services
             return pass ? 0 : 2;
         }
 
+        // ---------- cut test (never saves) ----------
+
+        /// <summary>
+        /// --placing-cut-test --mark X [--x 2080]: read-only study for the cut "A" rule. Lists, along the wall, which
+        /// bars a vertical cut would cross (intervals with the same set), and the bars the A-A chains follow now.
+        /// With --x it also moves the cut there, and with --flip it turns the cut to look the other way (swaps its left and
+        /// right points: Rev 2's A-A is mirrored, PROGRESS 2026-12-04); either way it commits and reports what Tekla did
+        /// to the A-A view, its chains and their sides. The page is always closed without saving; there is no keep-open option.
+        /// </summary>
+        public static int CutTest(TSModel.Model model, string mark, string atX, string outputDir, bool flip = false)
+        {
+            var handler = new DrawingHandler();
+            Drawing drawing = PlacingAudit.FindPlacingPage(handler, mark, Tag);
+            if (drawing == null) return 1;
+            var log = new StringBuilder();
+            void Log(string line) { Console.WriteLine(Tag + " " + line); log.AppendLine(line); }
+            Log("CUT TEST on " + drawing.Mark + (flip ? " with --flip" : "") + " (never saves) at " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            double? target = null;
+            if (!string.IsNullOrWhiteSpace(atX))
+            {
+                if (!double.TryParse(atX, NumberStyles.Float, CultureInfo.InvariantCulture, out double tx))
+                {
+                    Log("STOP: --x must be a number in wall mm, for example --x 2080");
+                    return 1;
+                }
+                target = tx;
+            }
+            bool opened = false, pass = false;
+            try
+            {
+                opened = handler.SetActiveDrawing(drawing, false);
+                if (!opened) throw new InvalidOperationException("the page could not be opened");
+                Page page = Page.Read(model, drawing);
+                string front = page.Front();
+                PlanView fv = page.View(front);
+                double[] ob = PlacingPlanRules.OutlineBox(fv);
+                Log("wall outline on " + front + ": x " + PaperBox.F(ob[0]) + ".." + PaperBox.F(ob[1]) + " y " + PaperBox.F(ob[2]) + ".." + PaperBox.F(ob[3]));
+
+                // 1. Sweep: which bars a full-height vertical cut crosses, interval by interval.
+                string Label(PlanBar b)
+                {
+                    List<double> xs = b.Shapes.SelectMany(sh => sh).Select(pt => pt[0]).ToList();
+                    return (b.Position + " " + b.Size).Trim() + " [" + PaperBox.F(xs.Min()) + ".." + PaperBox.F(xs.Max()) + "]";
+                }
+                string lastSet = null;
+                double from = ob[0];
+                for (double x = ob[0]; x <= ob[1] + 1e-6; x += 10.0)
+                {
+                    double[] cut = { x, ob[2] - 10.0, x, ob[3] + 10.0 };
+                    string set = string.Join("; ", fv.Bars.Where(b => b.Shapes.Any(sh => PlacingRun3Rules.CutCrosses(sh, cut)))
+                        .Select(b => (b.Position + " " + b.Size).Trim()).Distinct().OrderBy(t => t, StringComparer.Ordinal));
+                    if (lastSet != null && set != lastSet)
+                    {
+                        Log("sweep x " + PaperBox.F(from) + ".." + PaperBox.F(x - 10.0) + ": " + lastSet);
+                        from = x;
+                    }
+                    lastSet = set;
+                }
+                Log("sweep x " + PaperBox.F(from) + ".." + PaperBox.F(ob[1]) + ": " + lastSet);
+                foreach (PlanBar b in fv.Bars.OrderBy(b => b.Position, StringComparer.Ordinal)) Log("bar " + b.Id + " " + Label(b) + ", shapes " + b.Shapes.Count);
+
+                // 2. The cut and the A-A chains now.
+                CutReport(page, front, Log);
+                string section = page.ViewObjects.Keys.FirstOrDefault(k => k.EndsWith("[SectionView]", StringComparison.Ordinal));
+                if (section == null) throw new InvalidOperationException("no section view on the page");
+                string Chains(Page p, string key) => string.Join(" | ", p.View(key).Sets.Where(x => x.BarIds.Count > 0)
+                    .Select(x => string.Join("+", x.BarIds.Select(id => fv.Bars.FirstOrDefault(b => b.Id == id)).Select(b => b == null ? "?" : (b.Position + " " + b.Size).Trim()))));
+                Log("A-A now: " + page.View(section).Sets.Count + " sets, " + page.View(section).Sets.Count(x => x.BarIds.Count > 0) + " bar chains: " + Chains(page, section));
+                SideReport(page, section, Log);
+
+                Log("A-A view axes now: " + SectionAxes(page.ViewObjects[section]));
+
+                // 3. Move and/or flip the cut (optional), commit, read again. Never saved.
+                if (target.HasValue || flip)
+                {
+                    SectionMark sm = null;
+                    DrawingObjectEnumerator en = page.ViewObjects[front].GetAllObjects();
+                    while (en.MoveNext()) if (en.Current is SectionMark m) { sm = m; break; }
+                    if (sm == null) throw new InvalidOperationException("no section mark on " + front);
+                    Log("cut before: left " + Pt(sm.LeftPoint) + " right " + Pt(sm.RightPoint));
+                    // LeftPoint / RightPoint have no setter; their points can be changed in place before Modify.
+                    if (target.HasValue)
+                    {
+                        sm.LeftPoint.X = target.Value;
+                        sm.RightPoint.X = target.Value;
+                    }
+                    if (flip)
+                    {
+                        // The cut looks to one side of the line from its left to its right point: swapping them mirrors A-A.
+                        double lx = sm.LeftPoint.X, ly = sm.LeftPoint.Y, lz = sm.LeftPoint.Z;
+                        sm.LeftPoint.X = sm.RightPoint.X; sm.LeftPoint.Y = sm.RightPoint.Y; sm.LeftPoint.Z = sm.RightPoint.Z;
+                        sm.RightPoint.X = lx; sm.RightPoint.Y = ly; sm.RightPoint.Z = lz;
+                    }
+                    if (!sm.Modify()) throw new InvalidOperationException("Tekla refused to change the cut");
+                    if (target.HasValue && Math.Abs(sm.LeftPoint.X - target.Value) > 0.5) throw new InvalidOperationException("the cut did not take the new x (left point at " + PaperBox.F(sm.LeftPoint.X) + ")");
+                    if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the changed cut");
+                    if (target.HasValue) Log("cut moved to x " + PaperBox.F(target.Value) + " (test only)");
+                    if (flip) Log("cut flipped (test only)");
+                    sm.Select();
+                    Log("cut after: left " + Pt(sm.LeftPoint) + " right " + Pt(sm.RightPoint));
+                    Page after = Page.Read(model, drawing);
+                    CutReport(after, front, Log);
+                    string sectionAfter = after.ViewObjects.Keys.FirstOrDefault(k => k.EndsWith("[SectionView]", StringComparison.Ordinal));
+                    if (sectionAfter == null) Log("A-A after: the section view is gone");
+                    else
+                    {
+                        Log("A-A after: " + after.View(sectionAfter).Sets.Count + " sets, " + after.View(sectionAfter).Sets.Count(x => x.BarIds.Count > 0)
+                            + " bar chains: " + Chains(after, sectionAfter));
+                        Log("A-A bars visible after: " + after.View(sectionAfter).Bars.Count + " (before " + page.View(section).Bars.Count + ")");
+                        Log("A-A view axes after: " + SectionAxes(after.ViewObjects[sectionAfter]));
+                        SideReport(after, sectionAfter, Log);
+                    }
+                }
+                pass = true;
+            }
+            catch (Exception ex) { Log("FAIL " + ex.Message); }
+            finally
+            {
+                if (opened) Log("closed without saving=" + (PlacingRun2.CloseActive(handler) ? "yes" : "NO - close the page in Tekla and choose Don't Save"));
+            }
+            Log(pass ? "RESULT PASS (test only, nothing saved)" : "RESULT FAIL (nothing saved)");
+            string safe = SheetRoleMap.NormalizeMark(mark);
+            foreach (char c in Path.GetInvalidFileNameChars()) safe = safe.Replace(c, '_');
+            Directory.CreateDirectory(outputDir);
+            File.WriteAllText(Path.Combine(outputDir, "placing_cut_test_" + safe + ".txt"), log.ToString());
+            return pass ? 0 : 2;
+        }
+
+        private static string Pt(Point p) => p == null ? "-" : PaperBox.F(p.X) + "," + PaperBox.F(p.Y) + "," + PaperBox.F(p.Z);
+
+        /// <summary>The section view's x and y axes in the model (which way A-A looks), for the flip test.</summary>
+        private static string SectionAxes(View v)
+        {
+            try
+            {
+                CoordinateSystem cs = v.ViewCoordinateSystem;
+                return "x " + Pt(new Point(cs.AxisX.X, cs.AxisX.Y, cs.AxisX.Z)) + " y " + Pt(new Point(cs.AxisY.X, cs.AxisY.Y, cs.AxisY.Z));
+            }
+            catch (Exception ex) { return "not read (" + ex.Message + ")"; }
+        }
+
+        /// <summary>
+        /// Report only: for every section-view chain, the side its dimension line is on and its points; for every bar
+        /// drawn in the section view, where it sits (view x, y, z ranges) and which chains link it. Used to find the
+        /// rule for which side a chain goes on (Rev 2 W10-78 A-A differs from the macro only in sides and duplicates).
+        /// </summary>
+        private static void SideReport(Page page, string section, Action<string> log)
+        {
+            PlanView v = page.View(section);
+            double[] ob = PlacingPlanRules.OutlineBox(v);
+            log("side report " + section + ": outline " + (ob == null ? "none" : "x " + PaperBox.F(ob[0]) + ".." + PaperBox.F(ob[1]) + " y " + PaperBox.F(ob[2]) + ".." + PaperBox.F(ob[3])));
+            string Range(IEnumerable<double> a) { List<double> l = a.ToList(); return l.Count == 0 ? "-" : PaperBox.F(l.Min()) + ".." + PaperBox.F(l.Max()); }
+            foreach (PlanSet s in v.Sets)
+            {
+                string side = s.Up == null ? "?" : Math.Abs(s.Up[0]) >= 0.9 ? (s.Up[0] < 0 ? "LEFT" : "RIGHT") : (s.Up[1] < 0 ? "BOTTOM" : "TOP");
+                string line = s.Up == null ? "-" : PaperBox.F(LineAt(s, s.Distance));
+                string bars = string.Join("+", s.BarIds.Select(id => { PlanBar b = v.Bars.FirstOrDefault(x => x.Id == id); return id + (b == null ? "(not drawn)" : " " + (b.Position + " " + b.Size).Trim()); }));
+                log("side set " + s.Index + " " + side + " line at " + line + " distance " + PaperBox.F(s.Distance)
+                    + " points " + s.Points.Count + " x " + Range(s.Points.Select(p => p[0])) + " y " + Range(s.Points.Select(p => p[1]))
+                    + " bars " + (bars.Length == 0 ? "none" : bars));
+            }
+            foreach (PlanBar b in v.Bars.OrderBy(b => b.Position, StringComparer.Ordinal).ThenBy(b => b.Id))
+            {
+                List<double[]> pts = b.Shapes.SelectMany(sh => sh).ToList();
+                string chains = string.Join(",", v.Sets.Where(s => s.BarIds.Contains(b.Id)).Select(s => s.Index.ToString(CultureInfo.InvariantCulture)));
+                log("side bar " + b.Id + " " + (b.Position + " " + b.Size).Trim() + " shapes " + b.Shapes.Count
+                    + " x " + Range(pts.Select(p => p[0])) + " y " + Range(pts.Select(p => p[1])) + " z " + Range(pts.Select(p => p[2]))
+                    + " chains " + (chains.Length == 0 ? "none" : chains));
+            }
+        }
+
+        // ---------- 2b-2e: batch 3 (Rev 2 W10-78 comparison of 2026-12-07) ----------
+
+        /// <summary>The wall's main part (cast unit or assembly drawing).</summary>
+        private static TSModel.Part MainPart(TSModel.Model model, Drawing drawing)
+        {
+            TSModel.ModelObject owner = null;
+            if (drawing is CastUnitDrawing cu) owner = model.SelectModelObject(cu.CastUnitIdentifier);
+            else if (drawing is AssemblyDrawing ad) owner = model.SelectModelObject(ad.AssemblyIdentifier);
+            TSModel.Part part = (owner as TSModel.Assembly)?.GetMainPart() as TSModel.Part;
+            if (part == null) throw new InvalidOperationException("the wall's main part was not found");
+            return part;
+        }
+
+        /// <summary>
+        /// 2b: an elevation edge chain whose dimension line lies inside the wall (the door jamb chain "1284 / 320 /
+        /// 5@360 / 71" on W10-78) goes outside, <see cref="TagRules.JambChainGap"/> beyond the outermost chain on the
+        /// side its up direction points to, as in Rev 2. Returns set index to the distance to add (view units).
+        /// </summary>
+        private static Dictionary<int, double> JambChains(Page page, string front, Dictionary<int, double> pending, Action<string> log)
+        {
+            var result = new Dictionary<int, double>();
+            PlanView v = page.View(front);
+            double[] box = PlacingPlanRules.OutlineBox(v);
+            if (box == null) throw new InvalidOperationException("outline dimensions missing on " + front);
+            double scale = Math.Max(1.0, v.Scale);
+            double Line(PlanSet s) => LineAt(s, s.Distance + (pending != null && pending.TryGetValue(s.Index, out double push) ? push : 0.0));
+            List<PlanSet> upright = v.Sets.Where(s => s.Up != null && s.Points.Count > 0 && Math.Abs(s.Up[0]) >= 0.9).ToList();
+            foreach (PlanSet s in upright.Where(x => x.BarIds.Count > 0))
+            {
+                double line = Line(s);
+                if (line <= box[0] || line >= box[1]) continue;
+                int u = Math.Sign(s.Up[0]);
+                double edge = u < 0 ? box[0] : box[1];
+                List<double> outside = upright.Where(o => o.Index != s.Index && o.BarIds.Count > 0).Select(Line)
+                    .Where(l => u < 0 ? l < box[0] : l > box[1]).Select(l => l / scale).ToList();
+                double target = TagRules.JambTarget(u, edge / scale, outside, PlacingRun3Rules.SideFirstPaper) * scale;
+                double add = (target - line) * u;
+                result[s.Index] = add;
+                log?.Invoke("jamb chain " + s.Index + " bars " + string.Join(",", s.BarIds) + " line inside the wall at x " + PaperBox.F(line / scale)
+                    + " mm: to the " + (u < 0 ? "left" : "right") + " at " + PaperBox.F(target / scale) + " mm ("
+                    + (outside.Count == 0 ? "first side slot, no bar chain on that side" : PaperBox.F(TagRules.JambChainGap) + " mm past the outermost bar chain at "
+                    + PaperBox.F(u < 0 ? outside.Min() : outside.Max())) + ")");
+            }
+            log?.Invoke("elevation bar chains inside the wall: " + result.Count);
+            return result;
+        }
+
+        /// <summary>
+        /// 2b': outline dimensions (no bar) go outside the bar chains on their side, as in Rev 2 (W10-78: the overall
+        /// height 2 748 sits past the 0073 chain). On our page they sat 6.3 mm off the wall, inside the callout band,
+        /// and at 2.4 mm text no callout fitted between them and the bar chains (dry run 2026-12-08 12:37, 11 overlaps).
+        /// Sides with no bar chain keep their outline dimensions. Returns set index to the distance to add.
+        /// </summary>
+        private static Dictionary<int, double> OutlineShifts(Page page, string front, Dictionary<int, double> pending, Action<string> log)
+        {
+            var result = new Dictionary<int, double>();
+            PlanView v = page.View(front);
+            double[] box = PlacingPlanRules.OutlineBox(v);
+            if (box == null) return result;
+            double scale = Math.Max(1.0, v.Scale);
+            double Line(PlanSet s) => LineAt(s, s.Distance + (pending != null && pending.TryGetValue(s.Index, out double push) ? push : 0.0));
+            foreach (bool vertical in new[] { true, false })
+                foreach (int u in new[] { -1, 1 })
+                {
+                    double edge = vertical ? (u < 0 ? box[0] : box[1]) : (u < 0 ? box[2] : box[3]);
+                    List<PlanSet> side = v.Sets.Where(s => s.Up != null && s.Points.Count > 0 && (Math.Abs(s.Up[0]) >= 0.9) == vertical
+                        && (Line(s) - edge) * u > 0).ToList();
+                    List<double> bars = side.Where(s => s.BarIds.Count > 0).Select(s => Line(s) / scale).ToList();
+                    if (bars.Count == 0) continue;
+                    List<PlanSet> outlines = side.Where(s => s.BarIds.Count == 0).OrderBy(s => Math.Abs(Line(s) - edge)).ToList();
+                    for (int i = 0; i < outlines.Count; i++)
+                    {
+                        PlanSet s = outlines[i];
+                        double line = Line(s) / scale;
+                        double target = TagRules.OutlineTarget(u, bars, i);
+                        if ((target - line) * u <= 0.3) continue;
+                        result[s.Index] = (target - line) * u * scale;
+                        log?.Invoke("outline chain " + s.Index + " " + (vertical ? (u < 0 ? "left" : "right") : (u < 0 ? "below" : "above"))
+                            + " at " + PaperBox.F(line) + " mm, inside the bar chains: to " + PaperBox.F(target) + " mm");
+                    }
+                }
+            log?.Invoke("outline chains inside the bar chains: " + result.Count);
+            return result;
+        }
+
+        /// <summary>
+        /// 2c: END views (not the elevation, not the cut views) print the bar count as "5 x" in Rev 2; the macro preset
+        /// prints "x , 5 x" on the chains under the view. The lower tag becomes plain text with the bar count of the
+        /// linked bars. Returns how many chains need it; changes them unless <paramref name="dry"/>.
+        /// </summary>
+        private static int EndViewTags(Page page, string front, bool dry, Action<string> log)
+        {
+            int count = 0;
+            foreach (string key in page.ViewObjects.Keys.Where(k => k != front && !k.EndsWith("[SectionView]", StringComparison.Ordinal)).ToList())
+            {
+                PlanView v = page.View(key);
+                List<StraightDimensionSet> sets = page.Sets[key];
+                foreach (PlanSet s in v.Sets.Where(x => x.BarIds.Count > 0 && x.Index < sets.Count))
+                {
+                    int n = s.BarIds.Sum(id => v.Bars.FirstOrDefault(b => b.Id == id)?.Shapes.Count ?? 0);
+                    if (n <= 0) continue;
+                    string want = TagRules.CountTag(n);
+                    StraightDimensionSet set = sets[s.Index];
+                    StraightDimensionSet.StraightDimensionSetAttributes a = set.Attributes;
+                    bool right = Parts(a.RightLowerTag).Count > 0 || Parts(a.LeftLowerTag).Count == 0;
+                    List<object> parts = Parts(right ? a.RightLowerTag : a.LeftLowerTag);
+                    if (parts.Count == 1 && parts[0] is TextElement done && done.Value == want) continue;
+                    count++;
+                    log?.Invoke(key + " chain " + s.Index + " bars " + string.Join(",", s.BarIds) + ": lower tag to '" + want + "'");
+                    if (dry) continue;
+                    FontAttributes font = parts.OfType<TextElement>().Select(t => t.Font).FirstOrDefault() ?? MarkFont();
+                    var lower = new ContainerElement();
+                    lower.Add(new TextElement(want, font));
+                    if (right) a.RightLowerTag = lower; else a.LeftLowerTag = lower;
+                    set.Attributes = a;
+                    if (!set.Modify()) throw new InvalidOperationException("Tekla refused the count tag on chain " + s.Index + " of " + key);
+                }
+            }
+            log?.Invoke("END view chains with a count tag other than 'N x': " + count + (dry ? "" : " (set)"));
+            return count;
+        }
+
+        /// <summary>
+        /// 2d: elevation callouts of a bent mark with one bar on each face print "T. & B." instead of "x 2" (Rev 2:
+        /// "RB10M 0072 / T. & B."). The first line stays. Returns how many; changes them unless <paramref name="dry"/>.
+        /// </summary>
+        private static int TopAndBottomCallouts(Page page, string front, bool dry, Action<string> log)
+        {
+            int count = 0;
+            PlanView v = page.View(front);
+            foreach (Mark m in page.Marks[front])
+            {
+                var ids = new List<int>();
+                DrawingObjectEnumerator related = m.GetRelatedObjects();
+                while (related != null && related.MoveNext())
+                    if (related.Current is ReinforcementBase rb) ids.Add(rb.ModelIdentifier.ID);
+                ids = ids.Distinct().ToList();
+                if (ids.Count != 1) continue;
+                PlanBar bar = v.Bars.FirstOrDefault(b => b.Id == ids[0]);
+                if (bar == null || PlacingPlanRules.IsStraight(bar)) continue;
+                List<double> depths = bar.Shapes.Where(sh => sh.Length > 0).Select(sh => sh.Average(p => p[2])).ToList();
+                if (!TagRules.TopAndBottom(depths)) continue;
+                Mark.MarkAttributes a = m.Attributes;
+                List<object> parts = Parts(a.Content);
+                int nl = parts.FindIndex(p => p is NewLineElement);
+                if (nl < 0) continue;
+                List<object> tail = parts.Skip(nl + 1).ToList();
+                if (!tail.OfType<PropertyElement>().Any()) continue; // already "T. & B." or hand-made text
+                count++;
+                log?.Invoke("callout " + (bar.Position + " " + bar.Size).Trim() + " (id " + bar.Id + "): one bar on each face ("
+                    + string.Join(" / ", depths.Select(PaperBox.F)) + "), second line to 'T. & B.'");
+                if (dry) continue;
+                FontAttributes font = tail.OfType<TextElement>().Select(t => t.Font).FirstOrDefault() ?? MarkFont();
+                var content = new ContainerElement();
+                foreach (object p in parts.Take(nl + 1)) content.Add((ElementBase)p);
+                content.Add(new TextElement("T. & B.", font));
+                a.Content = content;
+                m.Attributes = a;
+                if (!m.Modify()) throw new InvalidOperationException("Tekla refused the T. & B. callout for " + bar.Position);
+            }
+            log?.Invoke("bent-bar callouts with one bar on each face still showing the count: " + count + (dry ? "" : " (now T. & B.)"));
+            return count;
+        }
+
+        /// <summary>
+        /// 2e: face names on the elevation (<see cref="FaceNames"/>), from the main part's outline and its door and
+        /// window cuts. Labels already in place stay; others (old run or moved) are replaced. Returns how many labels
+        /// are missing or off; places them unless <paramref name="dry"/>.
+        /// </summary>
+        private static int FaceLabels(TSModel.Model model, Drawing drawing, Page page, string front, bool dry, Action<string> log, List<double[]> plannedBoxes = null)
+        {
+            View view = page.ViewObjects[front];
+            double scale = Math.Max(1.0, page.View(front).Scale);
+            TSModel.Part part = MainPart(model, drawing);
+            if (!PrecastDimensionPostProcessor.GetSolidBoundsInView(view, part, out double minX, out double maxX, out double minY, out double maxY))
+                throw new InvalidOperationException("the wall outline could not be read on " + front);
+            var wall = new PaperBox(minX / scale, maxX / scale, minY / scale, maxY / scale);
+            List<PaperBox> openings = PrecastDimensionPostProcessor.FindWallOpenings(view, part, minX, maxX, minY, maxY)
+                .Select(o => new PaperBox(o[0] / scale, o[1] / scale, o[2] / scale, o[3] / scale)).ToList();
+            var cuts = new List<double>();
+            var existing = new List<Text>();
+            DrawingObjectEnumerator en = view.GetAllObjects();
+            while (en.MoveNext())
+            {
+                if (en.Current is SectionMark sm && sm.LeftPoint != null && sm.RightPoint != null
+                    && Math.Abs(sm.LeftPoint.X - sm.RightPoint.X) < Math.Abs(sm.LeftPoint.Y - sm.RightPoint.Y))
+                    cuts.Add((sm.LeftPoint.X + sm.RightPoint.X) / 2.0 / scale);
+                else if (en.Current is Text t && FaceNames.IsToken(t.TextString)) existing.Add(t);
+            }
+            List<FaceLabel> plan = FaceNames.Plan(wall, openings, cuts);
+            PaperBox BoxOf(Text t)
+            {
+                RectangleBoundingBox rb = t.GetAxisAlignedBoundingBox();
+                return new PaperBox(rb.MinPoint.X / scale, rb.MaxPoint.X / scale, rb.MinPoint.Y / scale, rb.MaxPoint.Y / scale);
+            }
+            bool InPlace(FaceLabel f, Text t)
+            {
+                if (t.TextString.Trim() != f.Text) return false;
+                PaperBox b = BoxOf(t);
+                double[] mv = FaceNames.Move(f, b);
+                bool upright = b.MaxY - b.MinY > b.MaxX - b.MinX;
+                return Math.Abs(mv[0]) <= 0.3 && Math.Abs(mv[1]) <= 0.3 && upright == (f.Angle != 0.0);
+            }
+            var keep = new List<Text>();
+            var missing = new List<FaceLabel>();
+            foreach (FaceLabel f in plan)
+            {
+                Text hit = existing.FirstOrDefault(t => !keep.Contains(t) && InPlace(f, t));
+                if (hit != null) keep.Add(hit); else missing.Add(f);
+            }
+            List<Text> extra = existing.Where(t => !keep.Contains(t)).ToList();
+            if (log != null)
+            {
+                log("face names: wall " + wall + ", openings " + (openings.Count == 0 ? "none" : string.Join("; ", openings.Select(o => o + (FaceNames.IsDoor(o, wall) ? " door" : " window"))))
+                    + ", cuts at x " + (cuts.Count == 0 ? "-" : string.Join(", ", cuts.Select(PaperBox.F))));
+                foreach (FaceLabel f in missing) log("  face name to place: " + f);
+                log("face names planned " + plan.Count + ", in place " + keep.Count + ", to place " + missing.Count + ", old to remove " + extra.Count);
+            }
+            if (plannedBoxes != null)
+                foreach (FaceLabel f in missing)
+                {
+                    PaperBox b = FaceNames.Box(f);
+                    plannedBoxes.Add(new[] { b.MinX, b.MaxX, b.MinY, b.MaxY });
+                }
+            if (dry || missing.Count + extra.Count == 0) return missing.Count + extra.Count;
+
+            foreach (Text t in extra)
+                if (!t.Delete()) throw new InvalidOperationException("Tekla refused to remove the old face name '" + t.TextString + "'");
+            var made = new List<KeyValuePair<FaceLabel, Text>>();
+            foreach (FaceLabel f in missing)
+            {
+                var t = new Text(view, new Point(f.X * scale, f.Y * scale, 0.0), f.Text);
+                t.Attributes.Frame.Type = FrameTypes.None;
+                t.Attributes.Font.Name = "Arial";
+                t.Attributes.Font.Height = FaceNames.TextHeight;
+                t.Attributes.Angle = f.Angle;
+                if (!t.Insert()) throw new InvalidOperationException("Tekla did not insert the face name " + f.Text);
+                made.Add(new KeyValuePair<FaceLabel, Text>(f, t));
+            }
+            if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the face names");
+            foreach (KeyValuePair<FaceLabel, Text> kv in made)
+            {
+                double[] mv = FaceNames.Move(kv.Key, BoxOf(kv.Value));
+                kv.Value.InsertionPoint = new Point(kv.Value.InsertionPoint.X + mv[0] * scale, kv.Value.InsertionPoint.Y + mv[1] * scale, 0.0);
+                if (!kv.Value.Modify()) throw new InvalidOperationException("Tekla refused to move the face name " + kv.Key.Text);
+            }
+            if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the face name positions");
+            foreach (KeyValuePair<FaceLabel, Text> kv in made)
+            {
+                if (!InPlace(kv.Key, kv.Value)) throw new InvalidOperationException("face name " + kv.Key.Text + " is at " + BoxOf(kv.Value) + ", wanted " + kv.Key);
+                log?.Invoke("  face name " + kv.Key.Text + " at " + BoxOf(kv.Value));
+            }
+            return missing.Count + extra.Count;
+        }
+
+        // ---------- 2f: text heights ----------
+
+        /// <summary>Every font in a tag or mark content (nested containers too).</summary>
+        private static List<FontAttributes> Fonts(ContainerElement c)
+        {
+            var fonts = new List<FontAttributes>();
+            foreach (object o in Parts(c))
+            {
+                if (o is ContainerElement inner) fonts.AddRange(Fonts(inner));
+                else if (o is TextElement t && t.Font != null) fonts.Add(t.Font);
+                else if (o is PropertyElement pe && pe.Font != null) fonts.Add(pe.Font);
+                else if (o is UserDefinedElement ue && ue.Font != null) fonts.Add(ue.Font);
+            }
+            return fonts;
+        }
+
+        private static bool FontsOff(ContainerElement c, double want) => Fonts(c).Any(f => !TextRules.Same(f.Height, want));
+
+        private static void SetFonts(ContainerElement c, double want)
+        {
+            foreach (FontAttributes f in Fonts(c)) f.Height = want;
+        }
+
+        /// <summary>
+        /// 2f: text heights as in Rev 2 (<see cref="TextRules"/>): dimension text and chain tags and callouts 2.4 mm,
+        /// view captions 3.2 (elevation) or 3.0 (cut views) with the scale line 2.0, section letters 3.2. All views.
+        /// Returns how many objects need it; changes them unless <paramref name="dry"/>.
+        /// </summary>
+        private static int TextSizes(Page page, string front, bool dry, Action<string> log)
+        {
+            int dims = 0, marks = 0, captions = 0, sections = 0;
+            foreach (KeyValuePair<string, View> kv in page.ViewObjects)
+            {
+                string key = kv.Key;
+                bool elevation = key == front;
+                foreach (StraightDimensionSet set in page.Sets[key])
+                {
+                    StraightDimensionSet.StraightDimensionSetAttributes a = set.Attributes;
+                    ContainerElement[] tags = { a.LeftUpperTag, a.LeftMiddleTag, a.LeftLowerTag, a.RightUpperTag, a.RightMiddleTag, a.RightLowerTag };
+                    bool off = a.Text?.Font != null && !TextRules.Same(a.Text.Font.Height, TextRules.AnnotationMm);
+                    off |= tags.Any(t => FontsOff(t, TextRules.AnnotationMm));
+                    if (!off) continue;
+                    dims++;
+                    if (dry) continue;
+                    if (a.Text?.Font != null) a.Text.Font.Height = TextRules.AnnotationMm;
+                    foreach (ContainerElement t in tags) SetFonts(t, TextRules.AnnotationMm);
+                    a.LeftUpperTag = tags[0]; a.LeftMiddleTag = tags[1]; a.LeftLowerTag = tags[2];
+                    a.RightUpperTag = tags[3]; a.RightMiddleTag = tags[4]; a.RightLowerTag = tags[5];
+                    set.Attributes = a;
+                    if (!set.Modify()) throw new InvalidOperationException("Tekla refused the text height on a dimension set in " + key);
+                }
+                foreach (Mark m in page.Marks[key])
+                {
+                    Mark.MarkAttributes a = m.Attributes;
+                    if (!FontsOff(a.Content, TextRules.AnnotationMm)) continue;
+                    marks++;
+                    if (dry) continue;
+                    ContainerElement content = a.Content;
+                    SetFonts(content, TextRules.AnnotationMm);
+                    a.Content = content;
+                    m.Attributes = a;
+                    if (!m.Modify()) throw new InvalidOperationException("Tekla refused the text height on a mark in " + key);
+                }
+                View.ViewAttributes va = kv.Value.Attributes;
+                View.ViewMarkTagAttributes a1 = va.TagsAttributes.TagA1, a2 = va.TagsAttributes.TagA2;
+                double nameMm = TextRules.Caption(elevation, false), scaleMm = TextRules.Caption(elevation, true);
+                if (FontsOff(a1.TagContent, nameMm) || FontsOff(a2.TagContent, scaleMm))
+                {
+                    captions++;
+                    log?.Invoke("caption on " + key + ": name " + PaperBox.F(nameMm) + " mm, scale line " + PaperBox.F(scaleMm) + " mm");
+                    if (!dry)
+                    {
+                        ContainerElement c1 = a1.TagContent, c2 = a2.TagContent;
+                        SetFonts(c1, nameMm);
+                        SetFonts(c2, scaleMm);
+                        a1.TagContent = c1; a2.TagContent = c2;
+                        va.TagsAttributes.TagA1 = a1; va.TagsAttributes.TagA2 = a2;
+                        kv.Value.Attributes = va;
+                        if (!kv.Value.Modify()) throw new InvalidOperationException("Tekla refused the caption height on " + key);
+                    }
+                }
+                DrawingObjectEnumerator en = kv.Value.GetAllObjects();
+                while (en.MoveNext())
+                {
+                    if (!(en.Current is SectionMark sm)) continue;
+                    SectionMarkBase.SectionMarkAttributes sa = sm.Attributes;
+                    SectionMarkBase.SectionMarkTagAttributes[] st = { sa.TagsAttributes.TagA1, sa.TagsAttributes.TagA2, sa.TagsAttributes.TagA3, sa.TagsAttributes.TagA4, sa.TagsAttributes.TagA5 };
+                    if (!st.Any(t => t != null && FontsOff(t.TagContent, TextRules.SectionLetterMm))) continue;
+                    sections++;
+                    if (dry) continue;
+                    foreach (SectionMarkBase.SectionMarkTagAttributes t in st.Where(t => t != null))
+                    {
+                        ContainerElement c = t.TagContent;
+                        SetFonts(c, TextRules.SectionLetterMm);
+                        t.TagContent = c;
+                    }
+                    sa.TagsAttributes.TagA1 = st[0]; sa.TagsAttributes.TagA2 = st[1]; sa.TagsAttributes.TagA3 = st[2];
+                    sa.TagsAttributes.TagA4 = st[3]; sa.TagsAttributes.TagA5 = st[4];
+                    sm.Attributes = sa;
+                    if (!sm.Modify()) throw new InvalidOperationException("Tekla refused the letter height on section mark '" + sa.MarkName + "'");
+                }
+            }
+            int total = dims + marks + captions + sections;
+            log?.Invoke("text heights off Rev 2: dimension sets " + dims + ", marks " + marks + ", view captions " + captions + ", section marks " + sections
+                + (dry ? "" : " (set)"));
+            return total;
+        }
+
         // ---------- 1b: section tags ----------
 
         /// <summary>
@@ -753,7 +1408,7 @@ namespace TeklaExtractor.Services
         }
 
         /// <param name="pending">Side pushes not applied yet (dry run), view units by set index.</param>
-        private static List<Callout> PlanCallouts(Page page, string front, Dictionary<int, double> pending, Action<string> log, List<string> reviews)
+        private static List<Callout> PlanCallouts(Page page, string front, Dictionary<int, double> pending, Action<string> log, List<string> reviews, IList<double[]> plannedTexts = null, double textScale = 1.0)
         {
             PlanView v = page.View(front);
             double scale = Math.Max(1.0, v.Scale);
@@ -763,6 +1418,7 @@ namespace TeklaExtractor.Services
             // Clear band on each side: up to the innermost bar chain there (after the side push in a real run).
             double top = DefaultTopBand, bottom = DefaultBottomBand, left = PlacingRun3Rules.SideFirstPaper, right = PlacingRun3Rules.SideFirstPaper;
             var obstacles = new List<double[]>();
+            var obstacleNames = new List<string>();
             foreach (PlanSet s in v.Sets)
             {
                 if (s.Up == null || s.Points.Count == 0) continue;
@@ -772,13 +1428,28 @@ namespace TeklaExtractor.Services
                 double lo = (vertical ? s.Points.Min(p => p[1]) : s.Points.Min(p => p[0])) / scale;
                 double hi = (vertical ? s.Points.Max(p => p[1]) : s.Points.Max(p => p[0])) / scale;
                 obstacles.Add(vertical ? new[] { line - 3.0, line + 3.0, lo, hi } : new[] { lo, hi, line - 3.0, line + 3.0 });
+                obstacleNames.Add("chain " + s.Index + (s.BarIds.Count > 0 ? " bars " + string.Join(",", s.BarIds) : " (outline)") + (vertical ? " upright" : " level")
+                    + " line " + PaperBox.F(line) + " points " + string.Join(" ", s.Points.Select(p => PaperBox.F((vertical ? p[1] : p[0]) / scale))));
                 if (s.BarIds.Count == 0) continue; // outline dimensions are obstacles, not band limits
                 // The mark tags print past the far end of a bar chain (labels sat on them in the 13:48 PDF).
                 obstacles.Add(vertical ? new[] { line - 4.5, line + 4.5, hi, hi + TagAllowance } : new[] { hi, hi + TagAllowance, line - 4.5, line + 4.5 });
+                obstacleNames.Add("tags of chain " + s.Index);
                 if (vertical && line < wall.MinX) left = Math.Min(left, wall.MinX - line);
                 else if (vertical && line > wall.MaxX) right = Math.Min(right, line - wall.MaxX);
                 else if (!vertical && line > wall.MaxY) top = Math.Min(top, line - wall.MaxY);
                 else if (!vertical && line < wall.MinY) bottom = Math.Min(bottom, wall.MinY - line);
+            }
+            // Above / below with no bar chain: an outline dimension in the band (W10-78: the overall width 6.3 mm under the
+            // wall) left no row past it, so RB25M 0138 had to sit on it (dry run 2026-12-07 18:55). Widen the band so one
+            // row of labels fits past the outermost outline line there.
+            bool barAbove = v.Sets.Any(x => x.BarIds.Count > 0 && x.Up != null && x.Points.Count > 0 && Math.Abs(x.Up[0]) < 0.9 && LineAt(x, x.Distance) / scale > wall.MaxY);
+            bool barBelow = v.Sets.Any(x => x.BarIds.Count > 0 && x.Up != null && x.Points.Count > 0 && Math.Abs(x.Up[0]) < 0.9 && LineAt(x, x.Distance) / scale < wall.MinY);
+            foreach (PlanSet s in v.Sets.Where(x => x.BarIds.Count == 0 && x.Up != null && x.Points.Count > 0 && Math.Abs(x.Up[0]) < 0.9))
+            {
+                double line = LineAt(s, s.Distance) / scale;
+                double past = PlacingRun3Rules.RowPastOutline;
+                if (!barAbove && line > wall.MaxY && line - wall.MaxY < top) top = Math.Max(top, line - wall.MaxY + past);
+                if (!barBelow && line < wall.MinY && wall.MinY - line < bottom) bottom = Math.Max(bottom, wall.MinY - line + past);
             }
             double[] bands = { top, bottom, left, right };
             // Section marks and loose texts stay where they are.
@@ -791,7 +1462,10 @@ namespace TeklaExtractor.Services
                     // Only the two symbol ends block labels: with a symbol at both ends (B5) the mark's box spans the
                     // whole wall and pushed the leaders to 91 mm (dry run 2026-12-03 16:56).
                     foreach (Point end in new[] { sm.LeftPoint, sm.RightPoint })
+                    {
                         obstacles.Add(new[] { end.X / scale - 6.0, end.X / scale + 6.0, end.Y / scale - 10.0, end.Y / scale + 10.0 });
+                        obstacleNames.Add("section symbol");
+                    }
                     continue;
                 }
                 RectangleBoundingBox fb = null;
@@ -799,10 +1473,17 @@ namespace TeklaExtractor.Services
                 if (fb != null && fb.MinPoint != null && fb.MaxPoint != null)
                 {
                     obstacles.Add(new[] { fb.MinPoint.X / scale, fb.MaxPoint.X / scale, fb.MinPoint.Y / scale, fb.MaxPoint.Y / scale });
+                    obstacleNames.Add(fixedObjects.Current is Text nt ? "text '" + (nt.TextString ?? "").Replace('\n', '/') + "'" : fixedObjects.Current.GetType().Name);
                     if (fixedObjects.Current is Text ft)
                         log("  fixed text '" + (ft.TextString ?? "").Replace('\n', '/') + "' " + PaperBox.F((fb.MaxPoint.X - fb.MinPoint.X) / scale) + " x "
                             + PaperBox.F((fb.MaxPoint.Y - fb.MinPoint.Y) / scale) + " mm at " + PaperBox.F(fb.MinPoint.X / scale) + "," + PaperBox.F(fb.MinPoint.Y / scale));
                 }
+            }
+            foreach (double[] pt in plannedTexts ?? new List<double[]>())
+            {
+                obstacles.Add(pt);
+                obstacleNames.Add("planned face name");
+                log("  planned text " + PaperBox.F(pt[1] - pt[0]) + " x " + PaperBox.F(pt[3] - pt[2]) + " mm at " + PaperBox.F(pt[0]) + "," + PaperBox.F(pt[2]));
             }
             // Bar segments in paper mm: labels may also sit inside the wall where they touch no bar (openings).
             var segments = new List<double[]>();
@@ -826,12 +1507,14 @@ namespace TeklaExtractor.Services
                         owner = owner ?? v.Bars.FirstOrDefault(x => x.Id == rb.ModelIdentifier.ID) ?? new PlanBar { Id = rb.ModelIdentifier.ID };
                 if (owner == null) continue;
                 RectangleBoundingBox b = m.GetAxisAlignedBoundingBox();
-                double w = Math.Max(4.0, (b.MaxPoint.X - b.MinPoint.X) / scale), h = Math.Max(2.0, (b.MaxPoint.Y - b.MinPoint.Y) / scale);
-                // A two-line callout at 1.8 mm text is at most about 26 x 7 mm. With the frame on the first line only
-                // (B7) Tekla may report a bigger box; a too-big box leaves few spots and long leaders (dry run 16:57).
-                if (w > 26.0 || h > 7.0) log("  callout box " + PaperBox.F(w) + " x " + PaperBox.F(h) + " mm from Tekla, used " + PaperBox.F(Math.Min(w, 26.0)) + " x " + PaperBox.F(Math.Min(h, 7.0)));
-                w = Math.Min(w, 26.0);
-                h = Math.Min(h, 7.0);
+                double w = Math.Max(4.0, (b.MaxPoint.X - b.MinPoint.X) / scale) * textScale, h = Math.Max(2.0, (b.MaxPoint.Y - b.MinPoint.Y) / scale) * textScale;
+                // A two-line callout at 1.8 mm text is at most about 26 x 7 mm; the cap grows with the text height.
+                // With the frame on the first line only (B7) Tekla may report a bigger box; a too-big box leaves few
+                // spots and long leaders (dry run 16:57). A dry run scales the boxes for the text step to come.
+                double grow = TextRules.AnnotationMm / TextRules.OldAnnotationMm, capW = 26.0 * grow, capH = 7.0 * grow;
+                if (w > capW || h > capH) log("  callout box " + PaperBox.F(w) + " x " + PaperBox.F(h) + " mm from Tekla, used " + PaperBox.F(Math.Min(w, capW)) + " x " + PaperBox.F(Math.Min(h, capH)));
+                w = Math.Min(w, capW);
+                h = Math.Min(h, capH);
                 callouts.Add(new Callout
                 {
                     Mark = m,
@@ -885,6 +1568,37 @@ namespace TeklaExtractor.Services
                     + " box centre " + PaperBox.F((mb.MinPoint.X + mb.MaxPoint.X) / 2 / scale) + "," + PaperBox.F((mb.MinPoint.Y + mb.MaxPoint.Y) / 2 / scale)
                     + (hits.Count == 0 ? "" : " overlaps " + string.Join("; ", hits)));
             }
+            // Only the labels that clash now move, the rest stay where they are: fewer changes, and the full plan can be
+            // worse (dry run 2026-12-07 18:45: the SIDE C labels hit 2 callouts, the full re-plan left 1 overlap).
+            double[] BoxAt(CalloutItem c, double[] p) => new[] { p[0] - c.Width / 2, p[0] + c.Width / 2, p[1] - c.Height / 2, p[1] + c.Height / 2 };
+            bool Hit(double[] a, double[] b) => a[0] < b[1] + 0.8 && a[1] > b[0] - 0.8 && a[2] < b[3] + 0.8 && a[3] > b[2] - 0.8;
+            var clashing = new List<int>();
+            for (int i = 0; i < items.Count; i++)
+            {
+                double[] bi = BoxAt(items[i], current[i]);
+                if (obstacles.Any(o => Hit(bi, o)) || Enumerable.Range(0, items.Count).Any(k => k != i && Hit(bi, BoxAt(items[k], current[k])))) clashing.Add(i);
+            }
+            if (clashing.Count > 0 && clashing.Count < items.Count)
+            {
+                List<double[]> fitAt = items.Select(c => new[] { c.X, c.Y }).ToList();
+                var fixedBoxes = new List<double[]>(obstacles);
+                for (int i = 0; i < items.Count; i++) if (!clashing.Contains(i)) fixedBoxes.Add(BoxAt(items[i], current[i]));
+                List<CalloutItem> movers = clashing.Select(i => items[i]).ToList();
+                CalloutLayout.Arrange(movers,
+                    c => PlacingRun3Rules.CalloutSpots(c, wall, bands, 2.0).Concat(PlacingRun3Rules.InsideSpots(c, wall, segments, 2.0))
+                        .Concat(PlacingRun3Rules.NudgeSpots(currentOf[c], 6.0, 1.0).Where(p => PlacingRun3Rules.ClearOfBars(c, p, wall, segments))).ToList(),
+                    fixedBoxes, PlacingRun3Rules.MaxLeader);
+                List<double[]> partialAt = Enumerable.Range(0, items.Count).Select(i => clashing.Contains(i) ? new[] { items[i].X, items[i].Y } : current[i]).ToList();
+                CalloutLayoutResult partial = CalloutLayout.Score(items, partialAt, obstacles, PlacingRun3Rules.MaxLeader);
+                log("callouts, moving only the " + clashing.Count + " that clash (" + string.Join(", ", clashing.Select(i => items[i].Label)) + "): overlaps=" + partial.Overlaps
+                    + " crossings=" + partial.LeaderCrossings + " throughLabels=" + partial.LeadersThroughLabels + " longest=" + PaperBox.F(partial.LongestLeader) + "mm over"
+                    + PaperBox.F(PlacingRun3Rules.MaxLeader) + "mm=" + partial.LongLeaders + "; full re-plan overlaps=" + fit.Overlaps + " crossings=" + fit.LeaderCrossings);
+                bool usePartial = CalloutLayout.Rank(partial) <= CalloutLayout.Rank(fit);
+                List<double[]> use = usePartial ? partialAt : fitAt;
+                for (int i = 0; i < items.Count; i++) { items[i].X = use[i][0]; items[i].Y = use[i][1]; }
+                if (usePartial) fit = partial;
+                log("callouts: " + (usePartial ? "only the clashing labels move" : "the full re-plan is better"));
+            }
             log("callouts now: overlaps=" + now.Overlaps + " crossings=" + now.LeaderCrossings + " throughLabels=" + now.LeadersThroughLabels
                 + " longest=" + PaperBox.F(now.LongestLeader) + "mm over" + PaperBox.F(PlacingRun3Rules.MaxLeader) + "mm=" + now.LongLeaders);
             if (now.Overlaps == 0 && CalloutLayout.Rank(now) <= CalloutLayout.Rank(fit))
@@ -907,6 +1621,25 @@ namespace TeklaExtractor.Services
             }
             log("callouts " + items.Count + ": overlaps=" + fit.Overlaps + " crossings=" + fit.LeaderCrossings + " throughLabels=" + fit.LeadersThroughLabels
                 + " longest=" + PaperBox.F(fit.LongestLeader) + "mm over" + PaperBox.F(PlacingRun3Rules.MaxLeader) + "mm=" + fit.LongLeaders);
+            for (int i = 0; i < items.Count && fit.Overlaps > 0; i++)
+            {
+                double[] bi = BoxAt(items[i], new[] { items[i].X, items[i].Y });
+                for (int k = 0; k < obstacles.Count; k++)
+                    if (Hit(bi, obstacles[k])) log("  OVERLAP " + items[i].Label + " at " + PaperBox.F(items[i].X) + "," + PaperBox.F(items[i].Y) + " with obstacle " + k
+                        + " " + (k < obstacleNames.Count ? obstacleNames[k] : "?") + " x " + PaperBox.F(obstacles[k][0]) + ".." + PaperBox.F(obstacles[k][1]) + " y " + PaperBox.F(obstacles[k][2]) + ".." + PaperBox.F(obstacles[k][3]));
+                for (int k = i + 1; k < items.Count; k++)
+                    if (Hit(bi, BoxAt(items[k], new[] { items[k].X, items[k].Y }))) log("  OVERLAP " + items[i].Label + " with " + items[k].Label);
+                if (obstacles.Any(o => Hit(bi, o)))
+                {
+                    CalloutItem c = items[i];
+                    List<double[]> all = PlacingRun3Rules.CalloutSpots(c, wall, bands, 2.0).Concat(PlacingRun3Rules.InsideSpots(c, wall, segments, 2.0))
+                        .Concat(PlacingRun3Rules.NudgeSpots(currentOf[c], 6.0, 1.0).Where(p => PlacingRun3Rules.ClearOfBars(c, p, wall, segments))).ToList();
+                    List<double[]> free = all.Where(p => !obstacles.Any(o => Hit(BoxAt(c, p), o))).ToList();
+                    log("  " + c.Label + " tip " + PaperBox.F(c.TipX) + "," + PaperBox.F(c.TipY) + ": " + all.Count + " spots, " + free.Count + " clear of obstacles"
+                        + (free.Count == 0 ? "" : ", nearest clear " + string.Join(" ", free.OrderBy(p => Math.Abs(p[0] - c.TipX) + Math.Abs(p[1] - c.TipY)).Take(3)
+                        .Select(p => PaperBox.F(p[0]) + "," + PaperBox.F(p[1])))));
+                }
+            }
             if (fit.Overlaps > 0) throw new InvalidOperationException("callout labels would overlap (" + fit.Overlaps + ")");
             if (fit.LongLeaders > 0) reviews.Add(fit.LongLeaders + " callout leaders longer than " + PaperBox.F(PlacingRun3Rules.MaxLeader) + " mm");
             if (fit.LeaderCrossings > 0) reviews.Add(fit.LeaderCrossings + " callout leaders cross");
@@ -1025,9 +1758,14 @@ namespace TeklaExtractor.Services
 
         // ---------- 5: view layout ----------
 
-        private static List<ViewMove> LayoutViews(Page page, string front, SheetFrame frame, double pendingLeft, Action<string> log)
+        private static List<ViewMove> LayoutViews(Page page, string front, SheetFrame frame, double pendingLeft, double pendingRight, Action<string> log)
         {
             var boxes = page.ViewObjects.ToDictionary(kv => kv.Key, kv => ViewBox(kv.Value, page.View(kv.Key), log));
+            if (pendingRight > 0)
+            {
+                boxes[front] = new PaperBox(boxes[front].MinX, boxes[front].MaxX + pendingRight, boxes[front].MinY, boxes[front].MaxY);
+                log("view " + front + " widened " + PaperBox.F(pendingRight) + " mm on the right for the outline dimensions (dry run)");
+            }
             if (pendingLeft > 0)
             {
                 boxes[front] = new PaperBox(boxes[front].MinX - pendingLeft, boxes[front].MaxX, boxes[front].MinY, boxes[front].MaxY);
@@ -1102,22 +1840,30 @@ namespace TeklaExtractor.Services
             {
                 if (s.Up == null || s.Points.Count == 0) continue;
                 bool vertical = Math.Abs(s.Up[0]) >= 0.9;
-                double tag = (s.BarIds.Count > 0 ? TagAllowance : 3.0) * scale, text = 3.5 * scale;
+                // Tag room grows with the text (2.4 mm since 2026-12-08: A-A "15M - 5020" printed 0.9 mm past the top frame).
+                double grow = TextRules.AnnotationMm / TextRules.OldAnnotationMm;
+                double tag = (s.BarIds.Count > 0 ? TagAllowance * grow : 3.0) * scale, text = 3.5 * scale;
+                // A number over a short end space prints past the end (12-07 PDF: END 2 "86" 1.3 mm over the frame).
+                double end = TagRules.ChainEndText * scale;
                 if (vertical)
                 {
                     double line = LineAt(s, s.Distance);
-                    Add(Local(line - text, line + text, s.Points.Min(p => p[1]), s.Points.Max(p => p[1]) + tag), "chain " + s.Index);
+                    Add(Local(line - text, line + text, s.Points.Min(p => p[1]) - end, s.Points.Max(p => p[1]) + tag), "chain " + s.Index);
                 }
                 else
                 {
                     double line = LineAt(s, s.Distance);
-                    Add(Local(s.Points.Min(p => p[0]), s.Points.Max(p => p[0]) + tag, line - text, line + text), "chain " + s.Index);
+                    Add(Local(s.Points.Min(p => p[0]) - end, s.Points.Max(p => p[0]) + tag, line - text, line + text), "chain " + s.Index);
                 }
             }
             if (box == null) box = frameBox;
+            // The caption prints just above the bottom of Tekla's view frame, not right under the content (12:46 PDF:
+            // elevation frame bottom 111.4, caption 114.6..120.4, content 135.8; END 2 was moved onto the caption).
+            double bottom = Math.Min(box.MinY - PlacingRun3Rules.CaptionMm, frameBox.MinY);
             log?.Invoke("view " + pv.Name + " [" + pv.Type + "] frame " + frameBox + ", printed " + box
-                + "; edges set by left=" + why[0] + " right=" + why[1] + " bottom=" + why[2] + " top=" + why[3]);
-            return new PaperBox(box.MinX, box.MaxX, box.MinY - PlacingRun3Rules.CaptionMm, box.MaxY);
+                + "; edges set by left=" + why[0] + " right=" + why[1] + " bottom=" + why[2] + " top=" + why[3]
+                + "; caption bottom " + PaperBox.F(bottom) + (bottom < box.MinY - PlacingRun3Rules.CaptionMm ? " (view frame)" : " (content)"));
+            return new PaperBox(box.MinX, box.MaxX, bottom, box.MaxY);
         }
 
         // ---------- 6: general notes ----------
@@ -1166,61 +1912,146 @@ namespace TeklaExtractor.Services
             "1) 28 DAY (PSI)", "2) STRIPPING (PSI)", "3) WEIGHT (LBS)", "4) AIR ENTRAINMENT", "5) MIN. COVER", "6) CLASS", "7) CONC. VOLUME (yd³)"
         };
 
+        private const double NotesHeaderFont = 3.3;
+
+        /// <summary>
+        /// GENERAL NOTES as a framed table (Rev 2): one rectangle, a line under the header, one text per label and per
+        /// value. Each text is placed from its own box, so no multi-line block can drift (13:48 PDF: the old two-text
+        /// notes printed 11-17 mm left of where Tekla's box said). Old notes, in either form, are removed first.
+        /// </summary>
         private static void PlaceNotes(Drawing drawing, ContainerView sheet, SheetFrame frame, string[] values, Action<string> log)
         {
-            foreach (Text old in NotesTexts(sheet))
+            NotesTable table = NotesTable.At(frame, NoteLabels.Length);
+            int removed = 0;
+            foreach (DrawingObject old in NotesObjects(sheet, frame))
             {
                 if (!old.Delete()) throw new InvalidOperationException("Tekla refused to remove the old notes");
-                log("old notes text removed");
+                removed++;
             }
-            string labels = "GENERAL NOTES\n" + string.Join("\n", NoteLabels);
-            string numbers = " \n" + string.Join("\n", values.Select(v => v.Length > 0 ? v : " "));
-            Text l = NewNotesText(sheet, labels, TextAlignment.Left);
-            Text r = NewNotesText(sheet, numbers, TextAlignment.Right);
+            if (removed > 0) log("old notes objects removed: " + removed);
+
+            var outline = new Tekla.Structures.Drawing.Rectangle(sheet, new Point(table.Outer.MinX, table.Outer.MinY, 0.0), new Point(table.Outer.MaxX, table.Outer.MaxY, 0.0));
+            if (!outline.Insert()) throw new InvalidOperationException("Tekla did not insert the notes frame");
+            var under = new Tekla.Structures.Drawing.Line(sheet, new Point(table.Outer.MinX, table.HeaderLineY, 0.0), new Point(table.Outer.MaxX, table.HeaderLineY, 0.0));
+            if (!under.Insert()) throw new InvalidOperationException("Tekla did not insert the notes header line");
+
+            Text header = NewNotesText(sheet, "GENERAL NOTES", NotesHeaderFont);
+            var labels = NoteLabels.Select(l => NewNotesText(sheet, l, NotesFont)).ToList();
+            var numbers = values.Select(v => string.IsNullOrWhiteSpace(v) ? null : NewNotesText(sheet, v.Trim(), NotesFont)).ToList();
             if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the notes");
 
-            RectangleBoundingBox lb = l.GetAxisAlignedBoundingBox(), rb = r.GetAxisAlignedBoundingBox();
-            double bottom = frame.TitleTop + 3.0;
-            Move(l, frame.ColumnLeft + 1.5 - lb.MinPoint.X, bottom - lb.MinPoint.Y);
-            Move(r, frame.Right - 1.5 - rb.MaxPoint.X, bottom - rb.MinPoint.Y);
+            PlaceBy(header, b => table.HeaderCentreX - (b.MinX + b.MaxX) / 2.0, b => table.HeaderCentreY - (b.MinY + b.MaxY) / 2.0);
+            for (int i = 0; i < labels.Count; i++)
+            {
+                double y = table.RowCentreY[i];
+                PlaceBy(labels[i], b => table.LabelLeft - b.MinX, b => y - (b.MinY + b.MaxY) / 2.0);
+                if (i < numbers.Count && numbers[i] != null) PlaceBy(numbers[i], b => table.ValueRight - b.MaxX, b => y - (b.MinY + b.MaxY) / 2.0);
+            }
             if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the notes position");
-            log("GENERAL NOTES placed in the column above the title block");
+            log("GENERAL NOTES table " + table.Outer + ", header line at y " + PaperBox.F(table.HeaderLineY)
+                + ", values " + numbers.Count(n => n != null) + " of " + values.Length);
+            foreach (Text t in new[] { header }.Concat(labels).Concat(numbers.Where(n => n != null)))
+            {
+                RectangleBoundingBox b = t.GetAxisAlignedBoundingBox();
+                log("  notes text '" + t.TextString + "' at " + PaperBox.F(t.InsertionPoint.X) + "," + PaperBox.F(t.InsertionPoint.Y)
+                    + " box x " + PaperBox.F(b.MinPoint.X) + ".." + PaperBox.F(b.MaxPoint.X) + " y " + PaperBox.F(b.MinPoint.Y) + ".." + PaperBox.F(b.MaxPoint.Y));
+            }
         }
 
-        private static Text NewNotesText(ContainerView sheet, string s, TextAlignment align)
+        private static Text NewNotesText(ContainerView sheet, string s, double height)
         {
             var t = new Text(sheet, new Point(sheet.Width - 60.0, 90.0, 0.0), s);
             t.Attributes.Frame.Type = FrameTypes.None;
             t.Attributes.Font.Name = "Arial";
-            t.Attributes.Font.Height = NotesFont;
-            t.Attributes.Alignment = align;
-            if (!t.Insert()) throw new InvalidOperationException("Tekla did not insert the notes");
+            t.Attributes.Font.Height = height;
+            t.Attributes.Alignment = TextAlignment.Left;
+            if (!t.Insert()) throw new InvalidOperationException("Tekla did not insert the notes text '" + s + "'");
             return t;
         }
 
-        private static void Move(Text t, double dx, double dy)
+        /// <summary>Moves a text by offsets worked out from its current box.</summary>
+        private static void PlaceBy(Text t, Func<PaperBox, double> dx, Func<PaperBox, double> dy)
         {
-            t.InsertionPoint = new Point(t.InsertionPoint.X + dx, t.InsertionPoint.Y + dy, 0.0);
-            if (!t.Modify()) throw new InvalidOperationException("Tekla refused to move the notes");
+            RectangleBoundingBox rb = t.GetAxisAlignedBoundingBox();
+            var b = new PaperBox(rb.MinPoint.X, rb.MaxPoint.X, rb.MinPoint.Y, rb.MaxPoint.Y);
+            t.InsertionPoint = new Point(t.InsertionPoint.X + dx(b), t.InsertionPoint.Y + dy(b), 0.0);
+            if (!t.Modify()) throw new InvalidOperationException("Tekla refused to move the notes text '" + t.TextString + "'");
         }
 
-        /// <summary>Texts this run puts on the sheet: the "GENERAL NOTES" block and its 8-line value column.</summary>
-        private static List<Text> NotesTexts(ContainerView sheet)
+        /// <summary>
+        /// What this run puts on the sheet for the notes: the old two-text form (found by content), and the table form
+        /// (sheet-level texts, lines and rectangles in the column above the title block). View objects never count.
+        /// </summary>
+        private static List<DrawingObject> NotesObjects(ContainerView sheet, SheetFrame frame)
         {
-            var list = new List<Text>();
+            // 20 mm left of the column too: the 12:46 table was placed with the old print-mm frame (347.4..400.6).
+            var zone = new PaperBox(frame.ColumnLeft - 20.0, frame.Right + 0.5, frame.TitleTop - 5.0, frame.TitleTop + 80.0);
+            var list = new List<DrawingObject>();
             DrawingObjectEnumerator en = sheet.GetAllObjects();
             while (en.MoveNext())
             {
-                if (!(en.Current is Text t)) continue;
+                DrawingObject o = en.Current;
+                if (!(o is Text || o is Tekla.Structures.Drawing.Line || o is Tekla.Structures.Drawing.Rectangle)) continue;
                 ViewBase owner = null;
-                try { owner = t.GetView(); } catch { }
+                try { owner = o.GetView(); } catch { }
                 if (owner is View) continue;
-                string s = (t.TextString ?? "").Replace("\r\n", "\n");
-                if (s.TrimStart().StartsWith("GENERAL NOTES", StringComparison.OrdinalIgnoreCase)
-                    || (s.StartsWith(" \n", StringComparison.Ordinal) && s.Split('\n').Length == NoteLabels.Length + 1))
-                    list.Add(t);
+                if (o is Text t)
+                {
+                    string s = (t.TextString ?? "").Replace("\r\n", "\n");
+                    if (s.TrimStart().StartsWith("GENERAL NOTES", StringComparison.OrdinalIgnoreCase) || NoteLabels.Contains(s.Trim())
+                        || (s.StartsWith(" \n", StringComparison.Ordinal) && s.Split('\n').Length == NoteLabels.Length + 1))
+                    {
+                        list.Add(o);
+                        continue;
+                    }
+                }
+                // Lines and rectangles give no box (run 2026-12-04 12:44 found 0 of each): use their end points.
+                Point a = null, z = null;
+                if (o is Tekla.Structures.Drawing.Line ln) { a = ln.StartPoint; z = ln.EndPoint; }
+                else if (o is Tekla.Structures.Drawing.Rectangle rc) { a = rc.StartPoint; z = rc.EndPoint; }
+                else
+                {
+                    RectangleBoundingBox b = null;
+                    try { b = ((IAxisAlignedBoundingBox)o).GetAxisAlignedBoundingBox(); } catch { }
+                    if (b != null) { a = b.MinPoint; z = b.MaxPoint; }
+                }
+                if (a == null || z == null) continue;
+                if (Math.Min(a.X, z.X) >= zone.MinX && Math.Max(a.X, z.X) <= zone.MaxX && Math.Min(a.Y, z.Y) >= zone.MinY && Math.Max(a.Y, z.Y) <= zone.MaxY) list.Add(o);
             }
             return list;
+        }
+
+        /// <summary>Problems with the notes table on the sheet: parts missing, texts outside it or too close.</summary>
+        private static List<string> CheckNotes(ContainerView sheet, SheetFrame frame, IList<KeyValuePair<string, PaperBox>> views)
+        {
+            var problems = new List<string>();
+            NotesTable table = NotesTable.At(frame, NoteLabels.Length);
+            List<DrawingObject> objects = NotesObjects(sheet, frame);
+            var texts = objects.OfType<Text>().ToList();
+            int rects = objects.Count(o => o is Tekla.Structures.Drawing.Rectangle), lines = objects.Count(o => o is Tekla.Structures.Drawing.Line);
+            if (rects != 1 || lines != 1) problems.Add("notes table frame: " + rects + " rectangles and " + lines + " lines, expected 1 and 1");
+            if (texts.Count(t => (t.TextString ?? "").Trim() == "GENERAL NOTES") != 1) problems.Add("notes header missing or doubled");
+            PaperBox BoxOf(Text t)
+            {
+                RectangleBoundingBox b = t.GetAxisAlignedBoundingBox();
+                return new PaperBox(b.MinPoint.X, b.MaxPoint.X, b.MinPoint.Y, b.MaxPoint.Y);
+            }
+            var labels = new List<PaperBox>();
+            var values = new List<PaperBox>();
+            for (int i = 0; i < NoteLabels.Length; i++)
+            {
+                Text label = texts.FirstOrDefault(t => t.TextString == NoteLabels[i]);
+                if (label == null) { problems.Add("notes label missing: " + NoteLabels[i]); labels.Add(null); values.Add(null); continue; }
+                PaperBox lb = BoxOf(label);
+                labels.Add(lb);
+                Text value = texts.FirstOrDefault(t => t != label && !NoteLabels.Contains(t.TextString) && (t.TextString ?? "").Trim() != "GENERAL NOTES"
+                    && Math.Abs((BoxOf(t).MinY + BoxOf(t).MaxY) / 2.0 - table.RowCentreY[i]) < NotesTable.RowMm / 2.0);
+                values.Add(value == null ? null : BoxOf(value));
+            }
+            problems.AddRange(table.Check(labels, values));
+            foreach (KeyValuePair<string, PaperBox> v in views)
+                if (table.Outer.Overlaps(v.Value, 0)) problems.Add("notes table overlaps " + v.Key);
+            return problems;
         }
 
         // ---------- checks ----------
@@ -1253,27 +2084,29 @@ namespace TeklaExtractor.Services
             if (oneEnd > 0) problems.Add(oneEnd + " section marks with a symbol at one end only");
             int wholeFrames = page.Marks[page.Front()].Count(m => NeedsFirstLineFrame(m));
             if (wholeFrames > 0) problems.Add(wholeFrames + " callouts still framed round the whole label");
-            List<Text> notes = NotesTexts(drawing.GetSheet());
-            if (notes.Count != 2) problems.Add("notes texts " + notes.Count + ", expected 2");
-            foreach (Text t in notes)
-            {
-                RectangleBoundingBox b = t.GetAxisAlignedBoundingBox();
-                var nb = new PaperBox(b.MinPoint.X, b.MaxPoint.X, b.MinPoint.Y, b.MaxPoint.Y);
-                if (nb.MinX < frame.ColumnLeft || nb.MaxX > frame.Right || nb.MinY < frame.TitleTop)
-                    problems.Add("notes outside the column (" + nb + ")");
-                foreach (KeyValuePair<string, PaperBox> vb in boxes)
-                    if (nb.Overlaps(vb.Value, 0)) problems.Add("notes overlap " + vb.Key);
-            }
+            int jambs = JambChains(page, page.Front(), null, null).Count;
+            if (jambs > 0) problems.Add(jambs + " elevation bar chains still inside the wall");
+            int outlinesIn = OutlineShifts(page, page.Front(), null, null).Count;
+            if (outlinesIn > 0) problems.Add(outlinesIn + " outline chains still inside the bar chains");
+            int endTags = EndViewTags(page, page.Front(), true, null);
+            if (endTags > 0) problems.Add(endTags + " END view chains without a plain 'N x' tag");
+            int tb = TopAndBottomCallouts(page, page.Front(), true, null);
+            if (tb > 0) problems.Add(tb + " bent-bar callouts still show the count instead of T. & B.");
+            int faces = FaceLabels(model, drawing, page, page.Front(), true, null);
+            if (faces > 0) problems.Add(faces + " face names missing or off");
+            int texts = TextSizes(page, page.Front(), true, null);
+            if (texts > 0) problems.Add(texts + " objects with text heights off Rev 2");
+            problems.AddRange(CheckNotes(drawing.GetSheet(), frame, boxes));
             log("check " + when + ": " + (problems.Count == 0 ? "ok (" + k + " kept, " + l + " outline)" : string.Join("; ", problems)));
             if (problems.Count > 0) throw new InvalidOperationException(string.Join("; ", problems));
         }
 
-        /// <summary>Arial 1.8 mm red, as in the firm's rebar mark settings.</summary>
+        /// <summary>Arial red at the Rev 2 annotation height (<see cref="TextRules.AnnotationMm"/>).</summary>
         private static FontAttributes MarkFont()
         {
             var font = new FontAttributes();
             font.Name = "Arial";
-            font.Height = 1.8;
+            font.Height = TextRules.AnnotationMm;
             font.Color = DrawingColors.Red;
             return font;
         }

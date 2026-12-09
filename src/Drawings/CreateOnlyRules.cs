@@ -22,7 +22,7 @@ namespace TeklaExtractor.Services
         private static readonly string[] ConflictingFlags =
         {
             "--clean-mark", "--delete-existing", "--only-sheet", "--extract-only", "--resume", "--skip-macros",
-            "--all", "--full", "--rebar-mesh", "--delete", "--delete-drawing", "--clean", "--native-mark-test", "--placing-audit", "--placing-chains", "--placing-plan", "--placing-run1", "--placing-run2", "--placing-run3", "--probe-selected", "--probe-page"
+            "--all", "--full", "--rebar-mesh", "--delete", "--delete-drawing", "--clean", "--native-mark-test", "--placing-audit", "--placing-chains", "--placing-plan", "--placing-run1", "--placing-run2", "--placing-run3", "--probe-selected", "--probe-page", "--placing-cut-test", "--placing-hidden-report"
         };
 
         /// <summary>The first option that must not be combined with --create-only, or null.</summary>

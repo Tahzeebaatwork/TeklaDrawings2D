@@ -310,12 +310,12 @@ namespace TeklaExtractor.Services
             if (problems.Count > 0) throw new InvalidOperationException(string.Join("; ", problems));
         }
 
-        /// <summary>Arial 1.8 mm red, as in the firm's rebar mark settings.</summary>
+        /// <summary>Arial red at the Rev 2 annotation height (<see cref="TextRules.AnnotationMm"/>).</summary>
         private static FontAttributes MarkFont()
         {
             var font = new FontAttributes();
             font.Name = "Arial";
-            font.Height = 1.8;
+            font.Height = TextRules.AnnotationMm;
             font.Color = DrawingColors.Red;
             return font;
         }

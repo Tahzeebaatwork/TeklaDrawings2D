@@ -8410,19 +8410,8 @@ public partial class PrecastDimensionPostProcessor
 			drawing.CommitChanges();
 			_handler.SaveActiveDrawing();
 			}
-			DPMPrinterAttributes printAttributes = new DPMPrinterAttributes
-			{
-				OutputType = DotPrintOutputType.PDF,
-				PaperSize = DotPrintPaperSize.Auto,
-				ScalingMethod = DotPrintScalingType.Auto,
-				Orientation = DotPrintOrientationType.Landscape,
-				ColorMode = DotPrintColor.Color,
-				OutputFileName = page2Path,
-				OpenFileWhenFinished = false,
-				NumberOfCopies = 1,
-				PrintToMultipleSheet = DotPrintToMultipleSheet.Off,
-				PrinterName = "TS PDF Writer"
-			};
+			// Rev 2 is printed 1:1 in black and white (shared with --placing-pdf).
+			DPMPrinterAttributes printAttributes = PdfPrint.OneToOne(page2Path);
 			bool flag = _handler.PrintDrawing(drawing, printAttributes);
 			if (flag && File.Exists(page2Path))
 			{
