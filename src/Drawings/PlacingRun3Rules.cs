@@ -153,6 +153,60 @@ namespace TeklaExtractor.Services
         public const double RowPastOutline = 17.0;
 
         /// <summary>
+        /// A callout whose bar lies within this (paper mm) of the wall's top or bottom edge goes in that edge's band,
+        /// as Rev 2 puts RB25M 0138 (7 mm above the W10-78 bottom edge) under the wall, not beside it.
+        /// </summary>
+        public const double EdgeBand = 10.0;
+
+        /// <summary>+1 when the callout's tip is within <see cref="EdgeBand"/> of the wall top, -1 of the bottom, else 0.</summary>
+        public static int EdgeSide(CalloutItem c, PaperBox wall)
+        {
+            if (c.TipX < wall.MinX || c.TipX > wall.MaxX) return 0;
+            double toTop = wall.MaxY - c.TipY, toBottom = c.TipY - wall.MinY;
+            if (toTop >= 0 && toTop <= EdgeBand && toTop < toBottom) return 1;
+            if (toBottom >= 0 && toBottom <= EdgeBand) return -1;
+            return 0;
+        }
+
+        /// <summary>True when a label centred at <paramref name="at"/> sits in the band its edge rule asks for (or there is no rule).</summary>
+        public static bool InEdgeBand(CalloutItem c, double[] at, PaperBox wall)
+        {
+            int side = EdgeSide(c, wall);
+            if (side == 0) return true;
+            return side > 0 ? at[1] - c.Height / 2.0 >= wall.MaxY - 1e-6 : at[1] + c.Height / 2.0 <= wall.MinY + 1e-6;
+        }
+
+        /// <summary>The spots in the callout's edge band when it has one and any are there; otherwise all spots.</summary>
+        public static List<double[]> EdgeSpots(CalloutItem c, PaperBox wall, List<double[]> spots)
+        {
+            if (EdgeSide(c, wall) == 0) return spots;
+            List<double[]> band = spots.Where(p => InEdgeBand(c, p, wall)).ToList();
+            return band.Count > 0 ? band : spots;
+        }
+
+        /// <summary>
+        /// Order of the bar chains on one side of an END view, from the view outward (Rev 2 W10-78 END 2: top 10M-3120,
+        /// 15M-3120, 10M-2460; bottom 10M-3370, 15M-3370, 10M-310, 10M-2460): chains of a set of several bars first,
+        /// then single bars; within each, smaller diameter first, then shorter bar, then position mark, then index.
+        /// Items: index, bar count, diameter, length, position. Returns the indices in order.
+        /// </summary>
+        public static List<int> EndChainOrder(IEnumerable<Tuple<int, int, int, int, string>> chains)
+        {
+            return chains.OrderBy(c => c.Item2 > 1 ? 0 : 1).ThenBy(c => c.Item3).ThenBy(c => c.Item4)
+                .ThenBy(c => c.Item5 ?? "", StringComparer.Ordinal).ThenBy(c => c.Item1).Select(c => c.Item1).ToList();
+        }
+
+        /// <summary>Even pitch in a given order: the innermost current offset first, then one pitch per chain. Result in input order.</summary>
+        public static double[] RepackInOrder(IList<double> offsets, IList<int> order, double pitch)
+        {
+            var result = new double[offsets.Count];
+            if (offsets.Count == 0) return result;
+            double first = offsets.Min();
+            for (int k = 0; k < order.Count; k++) result[order[k]] = first + k * pitch;
+            return result;
+        }
+
+        /// <summary>
         /// Pitch of the bar chains in the cut views. A tag stack (framed label on one side of the line, count on the
         /// other) prints about 7 mm wide (W10-78 PDF 2026-12-03). 9 mm made A-A 8.6 mm too wide for the page
         /// (9 chains on one side), so 8 mm: 1 mm clear between tag stacks. 2026-12-08: 9 mm. With 2.4 mm text the tag
@@ -523,6 +577,41 @@ namespace TeklaExtractor.Services
         /// <summary>Old annotation height (the macro presets), for scaling label boxes in a dry run.</summary>
         public const double OldAnnotationMm = 1.8;
 
+        /// <summary>
+        /// Printed width (mm) of <paramref name="text"/> in Arial at the annotation height, from Arial advance widths
+        /// (em units; the text height is the cap height, 0.716 em). W10-78 PDF: "10M - 2460" 16.2 mm (16.3 here),
+        /// "RB10M 0072" 18.7 mm (19.5 here).
+        /// </summary>
+        public static double TextWidth(string text)
+        {
+            double em = 0;
+            foreach (char c in text ?? "")
+            {
+                if (c >= '0' && c <= '9') em += 0.556;
+                else if (c == ' ') em += 0.278;
+                else if (c == '-') em += 0.333;
+                else if (c == '.' || c == ',') em += 0.278;
+                else if (c == 'M') em += 0.833;
+                else if (c == 'R' || c == '&') em += 0.722;
+                else if (char.IsUpper(c)) em += 0.667;
+                else em += 0.5;
+            }
+            // 0.98: Tekla prints Arial slightly narrower than the font metrics (fits both W10-78 labels within 0.4 mm).
+            return em * AnnotationMm / 0.716 * 0.98;
+        }
+
+        /// <summary>
+        /// Box width of a framed callout whose longest line is <paramref name="line"/>: text plus 2 mm frame and margins.
+        /// Gives the boxes Tekla reported before the 2026-12-09 restart: RB10M 0072 21.1, 10M - 600 16.8.
+        /// </summary>
+        public static double LabelWidth(string line) => TextWidth(line) + 2.0;
+
+        /// <summary>
+        /// Box height of a callout with <paramref name="lines"/> lines: 1.5 x the text height per line plus 1.1 mm frame.
+        /// Two lines give 8.3 mm, the height Tekla reported before the 2026-12-09 restart (after it: 11).
+        /// </summary>
+        public static double LabelHeight(int lines) => lines * AnnotationMm * 1.5 + 1.1;
+
         public static bool Same(double height, double want) => Math.Abs(height - want) <= Tolerance;
 
         /// <summary>Caption line height: the first caption line (view name) on the elevation or a cut view, or the scale line.</summary>
@@ -560,6 +649,17 @@ namespace TeklaExtractor.Services
         {
             double outer = side < 0 ? barLines.Min() : barLines.Max();
             return outer + side * OutlineGap * (order + 1);
+        }
+
+        /// <summary>
+        /// A count written as text in a chain tag: "5 x" or "x , 4 x". Returns {text before the number, text after it}
+        /// (for example {"x , ", " x"}), or null when the text is not a count.
+        /// </summary>
+        public static string[] CountText(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return null;
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(value, @"^(.*?)(\d+)(\s*x)\s*$");
+            return m.Success ? new[] { m.Groups[1].Value, m.Groups[3].Value } : null;
         }
 
         /// <summary>A chain's first or last number prints outside a short end space: room for it (paper mm).</summary>

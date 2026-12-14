@@ -218,6 +218,26 @@ namespace TeklaExtractor.Services
                     Log("check text heights and lines: ok");
                 }
 
+                // 2g: bars behind other bars drawn dashed in the cut views (Rev 2 END 2 / A-A print about 2.7x our dashed
+                // lines; hidden report 2026-12-08: HideLinesHiddenByReinforcement=True on every bar). Elevation untouched.
+                Dictionary<string, double> linesBeforeHidden = SectionLines(page, true);
+                int hidden = HiddenBars(page, front, dry, Log);
+                if (!dry && hidden > 0)
+                {
+                    if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the hidden line step");
+                    page = Page.Read(model, drawing);
+                    if (HiddenBars(page, front, true, null) > 0) throw new InvalidOperationException("hidden bar lines did not take");
+                    for (int pass = 1; RestoreSectionLines(page, linesBeforeHidden, Log, true) > 0; pass++)
+                    {
+                        if (!drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the line step after the hidden line step");
+                        page = Page.Read(model, drawing);
+                        if (pass >= 3 && RestoreSectionLines(page, linesBeforeHidden, null, true) > 0)
+                            throw new InvalidOperationException("dimension lines did not go back after the hidden line step");
+                        if (pass >= 3) break;
+                    }
+                    Log("check hidden bar lines and dimension lines: ok");
+                }
+
                 // 1c (section chain points onto the bar line) is NOT run: rebuilding a chain left a magenta '?' point
                 // and moved the chain (points test 2026-12-02, saved by mistake on W10-78). Report only.
                 AlignSectionPoints(page, true, false, Log);
@@ -491,6 +511,333 @@ namespace TeklaExtractor.Services
             if (c == null) return parts;
             foreach (object o in c) parts.Add(o);
             return parts;
+        }
+
+        // ---------- tag test (never saves) ----------
+
+        /// <summary>
+        /// --placing-tag-test --mark X [--keep-open]: never saves. (1) For every dimension set on the page: how many bars
+        /// Tekla links it to (GetRelatedObjects) and what its six tags hold (text or property elements). (2) On every
+        /// bar chain, a lower-tag count written as text ("5 x", "x , 4 x") becomes a live rebar-mark Number property
+        /// with the same text around it; commit, read back. Tag values read back empty even when they print, so the
+        /// page can be left open (--keep-open) to look at, then closed with Don't Save.
+        /// </summary>
+        public static int TagTest(TSModel.Model model, string mark, string outputDir, bool keepOpen)
+        {
+            var handler = new DrawingHandler();
+            Drawing drawing = PlacingAudit.FindPlacingPage(handler, mark, Tag);
+            if (drawing == null) return 1;
+            var log = new StringBuilder();
+            void Log(string line) { Console.WriteLine(Tag + " " + line); log.AppendLine(line); }
+            Log("TAG TEST on " + drawing.Mark + " (never saves" + (keepOpen ? ", left open" : "") + ") at " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            bool opened = false, pass = false;
+            try
+            {
+                opened = handler.SetActiveDrawing(drawing, false);
+                if (!opened) throw new InvalidOperationException("the page could not be opened");
+                Page page = Page.Read(model, drawing);
+
+                // 1. Bar links and tag contents.
+                int unlinkedBarChains = 0;
+                foreach (string key in page.ViewObjects.Keys)
+                {
+                    List<StraightDimensionSet> sets = page.Sets[key];
+                    int linked = 0, outline = 0;
+                    for (int i = 0; i < sets.Count; i++)
+                    {
+                        var ids = new List<int>();
+                        DrawingObjectEnumerator rel = sets[i].GetRelatedObjects();
+                        while (rel != null && rel.MoveNext())
+                            if (rel.Current is ReinforcementBase rb) ids.Add(rb.ModelIdentifier.ID);
+                        ids = ids.Distinct().ToList();
+                        StraightDimensionSet.StraightDimensionSetAttributes a = sets[i].Attributes;
+                        string tags = "RU " + Describe(a.RightUpperTag) + " | RM " + Describe(a.RightMiddleTag) + " | RL " + Describe(a.RightLowerTag)
+                            + " | LU " + Describe(a.LeftUpperTag) + " | LM " + Describe(a.LeftMiddleTag) + " | LL " + Describe(a.LeftLowerTag);
+                        PlanSet ps = page.View(key).Sets.FirstOrDefault(x => x.Index == i);
+                        bool barChain = ps != null && ps.BarIds.Count > 0;
+                        if (ids.Count > 0) linked++;
+                        else if (barChain) unlinkedBarChains++;
+                        else outline++;
+                        Log(key + " set " + i + ": bars linked " + ids.Count + (ids.Count > 0 ? " (" + string.Join(",", ids) + ")" : barChain ? " NOT LINKED (plan says bars " + string.Join(",", ps.BarIds) + ")" : " (outline)") + "; " + tags);
+                    }
+                    Log(key + ": " + sets.Count + " sets, " + linked + " linked to bars, " + outline + " outline");
+                }
+                Log("bar chains not linked to their bars: " + unlinkedBarChains);
+
+                // 2. Count text to a live Number property.
+                int changed = 0;
+                foreach (string key in page.ViewObjects.Keys)
+                {
+                    List<StraightDimensionSet> sets = page.Sets[key];
+                    foreach (PlanSet ps in page.View(key).Sets.Where(x => x.BarIds.Count > 0 && x.Index < sets.Count))
+                    {
+                        StraightDimensionSet set = sets[ps.Index];
+                        StraightDimensionSet.StraightDimensionSetAttributes a = set.Attributes;
+                        bool any = false;
+                        ContainerElement Live(ContainerElement c)
+                        {
+                            List<object> parts = Parts(c);
+                            if (!parts.Any(o => o is TextElement t && TagRules.CountText(t.Value) != null)) return c;
+                            var result = new ContainerElement();
+                            foreach (object o in parts)
+                            {
+                                if (o is TextElement t && TagRules.CountText(t.Value) is string[] cut)
+                                {
+                                    if (cut[0].Length > 0) result.Add(new TextElement(cut[0], t.Font));
+                                    result.Add(new PropertyElement(PropertyElement.PropertyElementType.ReinforcementMarkPropertyElementTypes.Number()));
+                                    result.Add(new TextElement(cut[1], t.Font));
+                                    any = true;
+                                }
+                                else if (o is ElementBase e) result.Add(e);
+                            }
+                            return result;
+                        }
+                        a.RightLowerTag = Live(a.RightLowerTag);
+                        a.LeftLowerTag = Live(a.LeftLowerTag);
+                        a.RightUpperTag = Live(a.RightUpperTag);
+                        a.LeftUpperTag = Live(a.LeftUpperTag);
+                        if (!any) continue;
+                        set.Attributes = a;
+                        if (!set.Modify()) throw new InvalidOperationException("Tekla refused the live count on set " + ps.Index + " of " + key);
+                        changed++;
+                    }
+                }
+                if (changed > 0 && !drawing.CommitChanges()) throw new InvalidOperationException("Tekla did not accept the live counts");
+                Log("count tags changed to a live Number property: " + changed + " (test only)");
+                Page after = Page.Read(model, drawing);
+                foreach (string key in after.ViewObjects.Keys)
+                {
+                    List<StraightDimensionSet> sets = after.Sets[key];
+                    for (int i = 0; i < sets.Count; i++)
+                    {
+                        StraightDimensionSet.StraightDimensionSetAttributes a = sets[i].Attributes;
+                        if (!Parts(a.RightLowerTag).Concat(Parts(a.LeftLowerTag)).Concat(Parts(a.RightUpperTag)).Concat(Parts(a.LeftUpperTag)).OfType<PropertyElement>().Any()) continue;
+                        Log("after: " + key + " set " + i + ": RU " + Describe(a.RightUpperTag) + " | RL " + Describe(a.RightLowerTag) + " | LU " + Describe(a.LeftUpperTag) + " | LL " + Describe(a.LeftLowerTag));
+                    }
+                }
+                pass = true;
+            }
+            catch (Exception ex) { Log("FAIL " + ex.Message); }
+            finally
+            {
+                if (opened && keepOpen)
+                    Log("LEFT OPEN, NOT SAVED: look at the chain tags (counts should still print, e.g. 5 x), then close the page in Tekla and choose Don't Save");
+                else if (opened)
+                    Log("closed without saving=" + (PlacingRun2.CloseActive(handler) ? "yes" : "NO - close the page in Tekla and choose Don't Save"));
+            }
+            Log(pass ? "RESULT PASS (test only, nothing saved)" : "RESULT FAIL (nothing saved)");
+            string safe = SheetRoleMap.NormalizeMark(mark);
+            foreach (char c in Path.GetInvalidFileNameChars()) safe = safe.Replace(c, '_');
+            Directory.CreateDirectory(outputDir);
+            File.WriteAllText(Path.Combine(outputDir, "placing_tag_test_" + safe + ".txt"), log.ToString());
+            return pass ? 0 : 2;
+        }
+
+        // ---------- native rebar dimension mark test (never saves) ----------
+
+        private const string DimMarkMacro = "TE_RebarDimMarkTest.cs";
+        private const string DimMarkPreset = "SP_Rebar_Dimension_Mark_2021_LFT_Tag";
+
+        /// <summary>
+        /// --placing-dimmark-test --mark X [--bar ID] [--keep-open]: never saves. Opens the placing page, selects ONE bent
+        /// bar in the elevation (or --bar ID), and runs a temporary macro with Tekla's own command
+        /// acmd_create_marks_selected / RebarNewDimMark (from the stock macro "Create dimension marks for all rebars").
+        /// Logs the drawing objects in that view before and after, so the new object shows up by type.
+        /// The mark is made with the rebar dimension mark properties currently loaded in Tekla (no API to load a preset).
+        /// </summary>
+        public static int DimMarkTest(TSModel.Model model, string mark, string barArg, string outputDir, bool keepOpen, bool stock = false, string presetArg = null)
+        {
+            var handler = new DrawingHandler();
+            Drawing drawing = PlacingAudit.FindPlacingPage(handler, mark, Tag);
+            if (drawing == null) return 1;
+            var log = new StringBuilder();
+            void Log(string line) { Console.WriteLine(Tag + " " + line); log.AppendLine(line); }
+            Log("DIMENSION MARK TEST on " + drawing.Mark + " (never saves" + (keepOpen ? ", left open" : "") + ") at " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            bool opened = false, pass = false;
+            var written = new List<string>();
+            try
+            {
+                opened = handler.SetActiveDrawing(drawing, false);
+                if (!opened) throw new InvalidOperationException("the page could not be opened");
+                Page page = Page.Read(model, drawing);
+                string key = page.Front();
+                PlanView pv = page.View(key);
+
+                // 1. One bar: --bar ID, else the bent bar (most shape points) drawn in the elevation.
+                int barId;
+                if (!string.IsNullOrWhiteSpace(barArg))
+                {
+                    if (!int.TryParse(barArg, NumberStyles.Integer, CultureInfo.InvariantCulture, out barId))
+                        throw new InvalidOperationException("--bar must be a model id, got '" + barArg + "'");
+                }
+                else
+                {
+                    PlanBar bent = pv.Bars.Where(b => page.Bars[key].ContainsKey(b.Id))
+                        .OrderByDescending(b => b.Shapes.Count == 0 ? 0 : b.Shapes.Max(s => s.Length))
+                        .ThenBy(b => b.Position, StringComparer.Ordinal).FirstOrDefault();
+                    if (bent == null) throw new InvalidOperationException("no bar is drawn in " + key);
+                    barId = bent.Id;
+                }
+                if (!page.Bars[key].TryGetValue(barId, out ReinforcementBase bar))
+                    throw new InvalidOperationException("bar " + barId + " is not drawn in " + key);
+                PlanBar info = pv.Bars.FirstOrDefault(b => b.Id == barId);
+                Log("bar " + barId + " in " + key + ": " + (info == null ? "?" : info.Position + " " + info.Size + ", shape points "
+                    + (info.Shapes.Count == 0 ? 0 : info.Shapes.Max(s => s.Length))));
+
+                Dictionary<string, int> Census()
+                {
+                    var counts = new Dictionary<string, int>();
+                    foreach (View v in page.ViewObjects.Values)
+                    {
+                        DrawingObjectEnumerator all = v.GetAllObjects();
+                        while (all.MoveNext())
+                        {
+                            string t = all.Current?.GetType().Name ?? "null";
+                            counts[t] = counts.TryGetValue(t, out int n) ? n + 1 : 1;
+                        }
+                    }
+                    return counts;
+                }
+                Dictionary<string, int> before = Census();
+                Log("before: " + string.Join(", ", before.OrderBy(p => p.Key).Select(p => p.Key + " " + p.Value)));
+
+                // 2. Select only that bar.
+                var selector = handler.GetDrawingObjectSelector();
+                selector.UnselectAllObjects();
+                if (stock) Log("--stock: Tekla's own macro body, marks on ALL bars of the page (test only)");
+                else if (!selector.SelectObject(bar)) throw new InvalidOperationException("Tekla did not select bar " + barId);
+                int selected = 0;
+                DrawingObjectEnumerator sel = selector.GetSelected();
+                while (sel.MoveNext()) selected++;
+                Log("selected objects: " + selected);
+                if (!stock && selected != 1) throw new InvalidOperationException("expected 1 selected object, got " + selected);
+
+                // 3. Temporary macro with Tekla's own command, then wait for it.
+                // Default: the engineer's own firm macro SP_REBAR_GroupDIMS.cs (Tekla 2026 macro format): load the rebar
+                // dimension mark preset in rebar_dim_dial, then the UI command Dimensions.AddRebarDimensionMark on the
+                // selected bar. --stock: the old akit body of Tekla's stock "Create dimension marks for all rebars".
+                string preset = string.IsNullOrWhiteSpace(presetArg) ? DimMarkPreset : presetArg.Trim();
+                if (!stock) Log("preset " + preset + ", command Dimensions.AddRebarDimensionMark (engineer macro SP_REBAR_GroupDIMS)");
+                string body = !stock
+                    ? "#pragma warning disable 1633\r\n#pragma reference \"Tekla.Macros.Wpf.Runtime\"\r\n#pragma reference \"Tekla.Macros.Akit\"\r\n"
+                    + "#pragma reference \"Tekla.Macros.Runtime\"\r\n#pragma warning restore 1633\r\n"
+                    + "namespace UserMacros {\r\n    public sealed class Macro {\r\n        [Tekla.Macros.Runtime.MacroEntryPointAttribute()]\r\n"
+                    + "        public static void Run(Tekla.Macros.Runtime.IMacroRuntime runtime) {\r\n"
+                    + "            Tekla.Macros.Akit.IAkitScriptHost akit = runtime.Get<Tekla.Macros.Akit.IAkitScriptHost>();\r\n"
+                    + "            Tekla.Macros.Wpf.Runtime.IWpfMacroHost wpf = runtime.Get<Tekla.Macros.Wpf.Runtime.IWpfMacroHost>();\r\n"
+                    + "            wpf.InvokeCommand(\"CommandRepository\", \"Dimensions.RebarDimensionMarkProperties\");\r\n"
+                    + "            akit.ValueChange(\"rebar_dim_dial\", \"gr_dim_get_menu\", \"" + preset + "\");\r\n"
+                    + "            akit.PushButton(\"gr_dim_get\", \"rebar_dim_dial\");\r\n"
+                    + "            akit.PushButton(\"dim_apply\", \"rebar_dim_dial\");\r\n"
+                    + "            akit.PushButton(\"dim_ok\", \"rebar_dim_dial\");\r\n"
+                    + "            wpf.InvokeCommand(\"CommandRepository\", \"Dimensions.AddRebarDimensionMark\");\r\n"
+                    + "        }\r\n    }\r\n}\r\n"
+                    : "namespace Tekla.Technology.Akit.UserScript\r\n{\r\n    public class Script\r\n    {\r\n"
+                    + "        public static void Run(Tekla.Technology.Akit.IScript akit)\r\n        {\r\n"
+                    + (stock ? "            akit.ValueChange(\"main_frame\", \"gr_sel_drawing_part\", \"1\");\r\n"
+                             + "            akit.Callback(\"acmdSelectAll\", \"\", \"main_frame\");\r\n" : "")
+                    + "            akit.Callback(\"acmd_create_marks_selected\", \"RebarNewDimMark\", \"View_10 window_1\");\r\n"
+                    + (stock ? "            akit.ValueChange(\"main_frame\", \"gr_sel_all\", \"1\");\r\n" : "")
+                    + "        }\r\n    }\r\n}\r\n";
+                string modelDir = model.GetInfo()?.ModelPath ?? "";
+                if (modelDir.Length == 0 || !Directory.Exists(modelDir)) throw new InvalidOperationException("model folder not found");
+                // Macro folders Tekla searches: XS_MACRO_DIRECTORY entries (the firm folder ran SP_M macros by bare name),
+                // then XS_FIRM\macros and the model's macros folder.
+                string xsMacro = "", xsData = "", xsFirm = "";
+                try { Tekla.Structures.TeklaStructuresSettings.GetAdvancedOption("XS_MACRO_DIRECTORY", ref xsMacro); } catch { }
+                try { Tekla.Structures.TeklaStructuresSettings.GetAdvancedOption("XSDATADIR", ref xsData); } catch { }
+                try { Tekla.Structures.TeklaStructuresSettings.GetAdvancedOption("XS_FIRM", ref xsFirm); } catch { }
+                Log("XS_MACRO_DIRECTORY=" + xsMacro + " | XS_FIRM=" + xsFirm);
+                var roots = new List<string>();
+                foreach (string raw in (xsMacro ?? "").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string d = raw.Trim();
+                    if (xsData.Length > 0) d = d.Replace("%XSDATADIR%", xsData.TrimEnd('\\', '/') + "\\");
+                    roots.Add(Environment.ExpandEnvironmentVariables(d));
+                }
+                if (!string.IsNullOrWhiteSpace(xsFirm)) roots.Add(Path.Combine(xsFirm, "macros"));
+                roots.Add(Path.Combine(modelDir, "macros"));
+                // Only folders that already hold a modeling or drawings subfolder: never create macro roots.
+                roots = roots.Where(r => Directory.Exists(Path.Combine(r, "modeling")) || Directory.Exists(Path.Combine(r, "drawings")))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var absolute = new List<string>();
+                foreach (string root in roots)
+                    foreach (string sub in new[] { "drawings", "modeling" })
+                    {
+                        string dir = Path.Combine(root, sub);
+                        if (!Directory.Exists(dir)) continue;
+                        string file = Path.Combine(dir, DimMarkMacro);
+                        try { File.WriteAllText(file, body, Encoding.UTF8); written.Add(file); absolute.Add(file); }
+                        catch (Exception ex) { Log("could not write " + file + ": " + ex.Message); }
+                    }
+                Log("temp macro written to: " + string.Join(" ; ", absolute));
+                bool started = false;
+                foreach (string name in new[] { DimMarkMacro, @"..\drawings\" + DimMarkMacro }.Concat(absolute))
+                {
+                    try { started = TSModel.Operations.Operation.RunMacro(name); }
+                    catch (Exception ex) { Log("RunMacro " + name + ": " + ex.Message); }
+                    Log("RunMacro " + name + " = " + started);
+                    if (started) break;
+                }
+                if (!started) throw new InvalidOperationException("the macro did not start");
+                int waited = 0;
+                // RunMacro returns before the script is compiled; wait up to 30 s for it to start, then for it to end.
+                while (waited < 30000)
+                {
+                    bool now = false;
+                    try { now = TSModel.Operations.Operation.IsMacroRunning(); } catch { }
+                    if (now) break;
+                    System.Threading.Thread.Sleep(250);
+                    waited += 250;
+                }
+                Log("macro running seen after " + (waited / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + " s");
+                while (waited < 90000)
+                {
+                    System.Threading.Thread.Sleep(500);
+                    waited += 500;
+                    bool running = true;
+                    try { running = TSModel.Operations.Operation.IsMacroRunning(); } catch { }
+                    if (!running) break;
+                }
+                System.Threading.Thread.Sleep(3000);
+                Log("macro finished after " + (waited / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + " s");
+
+                // 4. What is new in the view.
+                Dictionary<string, int> after = Census();
+                Log("after:  " + string.Join(", ", after.OrderBy(p => p.Key).Select(p => p.Key + " " + p.Value)));
+                var diff = after.Keys.Union(before.Keys).Select(k => new { k, d = (after.TryGetValue(k, out int a) ? a : 0) - (before.TryGetValue(k, out int b) ? b : 0) })
+                    .Where(x => x.d != 0).ToList();
+                Log("change: " + (diff.Count == 0 ? "none" : string.Join(", ", diff.Select(x => x.k + " " + (x.d > 0 ? "+" : "") + x.d))));
+                pass = diff.Any(x => x.d > 0);
+                if (!pass) Log("no new object on the page: look on screen; the command may need the view window name of this page");
+            }
+            catch (Exception ex) { Log("FAIL " + ex.Message); }
+            finally
+            {
+                // The temp macro is NOT deleted: Tekla compiles and runs it after RunMacro returns (IsMacroRunning was
+                // never seen true), so deleting it after 13 s may have removed it before it ran. It is overwritten next run.
+                if (written.Count > 0) Log("temp macro kept (harmless, overwritten next run): " + written[0]);
+                if (opened && keepOpen)
+                    Log("LEFT OPEN, NOT SAVED: double-click the new dimension on the selected bar; it should open 'Rebar dimension mark'. Then close the page in Tekla and choose Don't Save");
+                else if (opened)
+                    Log("closed without saving=" + (PlacingRun2.CloseActive(handler) ? "yes" : "NO - close the page in Tekla and choose Don't Save"));
+            }
+            Log(pass ? "RESULT PASS (test only, nothing saved)" : "RESULT FAIL (nothing saved)");
+            string safe = SheetRoleMap.NormalizeMark(mark);
+            foreach (char c in Path.GetInvalidFileNameChars()) safe = safe.Replace(c, '_');
+            Directory.CreateDirectory(outputDir);
+            File.WriteAllText(Path.Combine(outputDir, "placing_dimmark_test_" + safe + ".txt"), log.ToString());
+            return pass ? 0 : 2;
+        }
+
+        /// <summary>Tag content for the report: Text('..'), Prop(type), NewLine, Frame.</summary>
+        private static string Describe(ContainerElement c)
+        {
+            List<object> parts = Parts(c);
+            if (parts.Count == 0) return "-";
+            return string.Join(" ", parts.Select(o => o is TextElement t ? "Text('" + t.Value + "')"
+                : o is PropertyElement p ? "Prop(" + (p.Value ?? "") + ")"
+                : o is NewLineElement ? "NewLine" : o.GetType().Name));
         }
 
         // ---------- 1c: section chain points ----------
@@ -1224,7 +1571,14 @@ namespace TeklaExtractor.Services
                         double face = u > 0 ? across.Max() : across.Min();
                         List<double> offsets = side.Select(s => (LineAt(s, s.Distance) - face) * u / scale).ToList();
                         double pitch = vertical ? PlacingRun3Rules.CutChainPitch : PlacingRun3Rules.CutChainPitchAcross;
-                        double[] target = PlacingRun3Rules.Repack(offsets, pitch);
+                        double[] target;
+                        if (key.Contains("[SectionView]")) target = PlacingRun3Rules.Repack(offsets, pitch);
+                        else
+                        {
+                            // END views: Rev 2 order from the view outward (PlacingRun3Rules.EndChainOrder).
+                            List<int> order = PlacingRun3Rules.EndChainOrder(side.Select((x, i) => ChainBarInfo(v, x, i)));
+                            target = PlacingRun3Rules.RepackInOrder(offsets, order, pitch);
+                        }
                         for (int i = 0; i < side.Count; i++)
                         {
                             double move = target[i] - offsets[i];
@@ -1241,6 +1595,43 @@ namespace TeklaExtractor.Services
             }
             log?.Invoke("cut-view chains off the even pitch: " + count + (dry ? "" : " (moved)"));
             return count;
+        }
+
+        /// <summary>
+        /// The longest line of a bar's callout, as run 2 writes it: "10M - 2460" for a straight bar under 20M, else the
+        /// position mark ("RB10M 0072", "RB25M 0138"). Second lines ("T. & B.", "x 1") are shorter.
+        /// </summary>
+        private static string LabelLine(PlanBar bar)
+        {
+            string pos = bar.Position ?? "";
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(bar.Size ?? "", @"\d+");
+            int dia = m.Success ? int.Parse(m.Value, CultureInfo.InvariantCulture) : 0;
+            if (!PlacingPlanRules.IsStraight(bar) || dia >= 20 || bar.Shapes.Count == 0) return pos.Length > 0 ? pos : "RB10M 0000";
+            int length = ChainBarInfo(new PlanView { Bars = { bar } }, new PlanSet { BarIds = { bar.Id } }, 0).Item4;
+            return dia.ToString(CultureInfo.InvariantCulture) + "M - " + length.ToString(CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>For the END view chain order: position in the side list, bar count, diameter, length (rounded to 10 mm), position mark.</summary>
+        private static Tuple<int, int, int, int, string> ChainBarInfo(PlanView v, PlanSet s, int i)
+        {
+            List<PlanBar> bars = s.BarIds.Select(id => v.Bars.FirstOrDefault(b => b.Id == id)).Where(b => b != null).ToList();
+            PlanBar first = bars.FirstOrDefault();
+            int count = bars.Sum(b => Math.Max(1, b.Shapes.Count));
+            int diameter = 0, length = 0;
+            if (first != null)
+            {
+                System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(first.Size ?? "", @"\d+");
+                if (m.Success) diameter = int.Parse(m.Value, CultureInfo.InvariantCulture);
+                if (first.Shapes.Count > 0)
+                {
+                    double[][] sh = first.Shapes[0];
+                    double l = 0;
+                    for (int k = 1; k < sh.Length; k++)
+                        l += Math.Sqrt(Enumerable.Range(0, Math.Min(3, sh[k].Length)).Sum(d => (sh[k][d] - sh[k - 1][d]) * (sh[k][d] - sh[k - 1][d])));
+                    length = (int)(Math.Round(l / 10.0) * 10.0);
+                }
+            }
+            return Tuple.Create(i, count, diameter, length, first?.Position ?? "");
         }
 
         /// <summary>
@@ -1512,6 +1903,11 @@ namespace TeklaExtractor.Services
                 // With the frame on the first line only (B7) Tekla may report a bigger box; a too-big box leaves few
                 // spots and long leaders (dry run 16:57). A dry run scales the boxes for the text step to come.
                 double grow = TextRules.AnnotationMm / TextRules.OldAnnotationMm, capW = 26.0 * grow, capH = 7.0 * grow;
+                // Tekla's mark box is not the printed size: after a Tekla restart (2026-12-09 17:13) it came back 1.27x
+                // wider (28.1 mm) than the 18.7 mm the same labels print. Cap the width by the longest line it can hold:
+                // the position mark or "10M - 2460", at TextRules.CharWidth per character, plus the frame.
+                capW = Math.Min(capW, TextRules.LabelWidth(LabelLine(owner)));
+                capH = Math.Min(capH, TextRules.LabelHeight(2));
                 if (w > capW || h > capH) log("  callout box " + PaperBox.F(w) + " x " + PaperBox.F(h) + " mm from Tekla, used " + PaperBox.F(Math.Min(w, capW)) + " x " + PaperBox.F(Math.Min(h, capH)));
                 w = Math.Min(w, capW);
                 h = Math.Min(h, capH);
@@ -1542,10 +1938,11 @@ namespace TeklaExtractor.Services
             // instead of a new plan with long leaders (dry run 17:08: 2 clashes of 1-2 mm gave a 91 mm leader).
             var currentOf = new Dictionary<CalloutItem, double[]>();
             for (int i = 0; i < items.Count; i++) currentOf[items[i]] = current[i];
-            CalloutLayoutResult fit = CalloutLayout.Arrange(items,
-                c => PlacingRun3Rules.CalloutSpots(c, wall, bands, 2.0).Concat(PlacingRun3Rules.InsideSpots(c, wall, segments, 2.0))
-                    .Concat(PlacingRun3Rules.NudgeSpots(currentOf[c], 6.0, 1.0).Where(p => PlacingRun3Rules.ClearOfBars(c, p, wall, segments))).ToList(),
-                obstacles, PlacingRun3Rules.MaxLeader);
+            // Labels whose bar is near the wall top or bottom go in that band (RB25M 0138 under the wall, as Rev 2).
+            List<double[]> Spots(CalloutItem c) => PlacingRun3Rules.EdgeSpots(c, wall, PlacingRun3Rules.CalloutSpots(c, wall, bands, 2.0)
+                .Concat(PlacingRun3Rules.InsideSpots(c, wall, segments, 2.0))
+                .Concat(PlacingRun3Rules.NudgeSpots(currentOf[c], 6.0, 1.0).Where(p => PlacingRun3Rules.ClearOfBars(c, p, wall, segments))).ToList());
+            CalloutLayoutResult fit = CalloutLayout.Arrange(items, Spots, obstacles, PlacingRun3Rules.MaxLeader);
             for (int i = 0; i < items.Count; i++)
             {
                 CalloutItem c = items[i];
@@ -1573,35 +1970,87 @@ namespace TeklaExtractor.Services
             double[] BoxAt(CalloutItem c, double[] p) => new[] { p[0] - c.Width / 2, p[0] + c.Width / 2, p[1] - c.Height / 2, p[1] + c.Height / 2 };
             bool Hit(double[] a, double[] b) => a[0] < b[1] + 0.8 && a[1] > b[0] - 0.8 && a[2] < b[3] + 0.8 && a[3] > b[2] - 0.8;
             var clashing = new List<int>();
+            var edgeMovers = new List<int>();
             for (int i = 0; i < items.Count; i++)
             {
                 double[] bi = BoxAt(items[i], current[i]);
                 if (obstacles.Any(o => Hit(bi, o)) || Enumerable.Range(0, items.Count).Any(k => k != i && Hit(bi, BoxAt(items[k], current[k])))) clashing.Add(i);
+                else if (!PlacingRun3Rules.InEdgeBand(items[i], current[i], wall)) edgeMovers.Add(i);
             }
-            if (clashing.Count > 0 && clashing.Count < items.Count)
+
+            // Moves the labels in start; when they still clash, the labels they hit (box, a leader through a box, or
+            // crossing leaders) move with them, up to 3 rounds (dry run 2026-12-09 11:19: 0138 / 0128 moved alone left
+            // an overlap and the full re-plan moved 12 labels). Returns the labels moved, where all labels are, the score.
+            Tuple<List<int>, List<double[]>, CalloutLayoutResult> TryPlan(IEnumerable<int> start)
+            {
+                var set = start.Distinct().ToList();
+                List<double[]> at = null;
+                CalloutLayoutResult r = null;
+                for (int round = 1; round <= 3; round++)
+                {
+                    var fixedBoxes = new List<double[]>(obstacles);
+                    for (int i = 0; i < items.Count; i++) if (!set.Contains(i)) fixedBoxes.Add(BoxAt(items[i], current[i]));
+                    CalloutLayout.Arrange(set.Select(i => items[i]).ToList(), Spots, fixedBoxes, PlacingRun3Rules.MaxLeader);
+                    at = Enumerable.Range(0, items.Count).Select(i => set.Contains(i) ? new[] { items[i].X, items[i].Y } : current[i]).ToList();
+                    r = CalloutLayout.Score(items, at, obstacles, PlacingRun3Rules.MaxLeader);
+                    if (r.Overlaps + r.LeaderCrossings + r.LeadersThroughLabels == 0 || round == 3) break;
+                    var more = new List<int>();
+                    foreach (int m in set)
+                    {
+                        double[] mb = BoxAt(items[m], at[m]);
+                        double[] ml = { at[m][0], at[m][1], items[m].TipX, items[m].TipY };
+                        for (int k = 0; k < items.Count; k++)
+                        {
+                            if (set.Contains(k) || more.Contains(k)) continue;
+                            double[] kb = BoxAt(items[k], at[k]);
+                            double[] kl = { at[k][0], at[k][1], items[k].TipX, items[k].TipY };
+                            if (Hit(mb, kb) || PlacingRun3Rules.SegmentInBox(ml, kb) || PlacingRun3Rules.SegmentInBox(kl, mb)
+                                || PlacingRun3Rules.CutCrosses(new[] { new[] { ml[0], ml[1] }, new[] { ml[2], ml[3] } }, kl))
+                                more.Add(k);
+                        }
+                    }
+                    if (more.Count == 0) break;
+                    log("callouts, round " + round + ": the movers still clash, " + string.Join(", ", more.Select(i => items[i].Label)) + " move too");
+                    set.AddRange(more);
+                }
+                return Tuple.Create(set, at, r);
+            }
+
+            int edgeAccepted = 0;
+            if (clashing.Count + edgeMovers.Count > 0)
             {
                 List<double[]> fitAt = items.Select(c => new[] { c.X, c.Y }).ToList();
-                var fixedBoxes = new List<double[]>(obstacles);
-                for (int i = 0; i < items.Count; i++) if (!clashing.Contains(i)) fixedBoxes.Add(BoxAt(items[i], current[i]));
-                List<CalloutItem> movers = clashing.Select(i => items[i]).ToList();
-                CalloutLayout.Arrange(movers,
-                    c => PlacingRun3Rules.CalloutSpots(c, wall, bands, 2.0).Concat(PlacingRun3Rules.InsideSpots(c, wall, segments, 2.0))
-                        .Concat(PlacingRun3Rules.NudgeSpots(currentOf[c], 6.0, 1.0).Where(p => PlacingRun3Rules.ClearOfBars(c, p, wall, segments))).ToList(),
-                    fixedBoxes, PlacingRun3Rules.MaxLeader);
-                List<double[]> partialAt = Enumerable.Range(0, items.Count).Select(i => clashing.Contains(i) ? new[] { items[i].X, items[i].Y } : current[i]).ToList();
-                CalloutLayoutResult partial = CalloutLayout.Score(items, partialAt, obstacles, PlacingRun3Rules.MaxLeader);
-                log("callouts, moving only the " + clashing.Count + " that clash (" + string.Join(", ", clashing.Select(i => items[i].Label)) + "): overlaps=" + partial.Overlaps
+                Tuple<List<int>, List<double[]>, CalloutLayoutResult> best = clashing.Count > 0 ? TryPlan(clashing)
+                    : Tuple.Create(new List<int>(), current.Select(p => new[] { p[0], p[1] }).ToList(), now);
+                // Edge-band moves one at a time; one is taken only if it adds no overlap, crossing or long leader
+                // (dry run 11:25: moving 0128 above pushed 0072 below with a 67 mm leader).
+                foreach (int e in edgeMovers)
+                {
+                    Tuple<List<int>, List<double[]>, CalloutLayoutResult> cand = TryPlan(best.Item1.Concat(new[] { e }));
+                    CalloutLayoutResult r = cand.Item3;
+                    bool ok = r.Overlaps + r.LeaderCrossings + r.LeadersThroughLabels == 0 && r.LongLeaders <= best.Item3.LongLeaders && PlacingRun3Rules.InEdgeBand(items[e], cand.Item2[e], wall);
+                    log("  " + items[e].Label + ": bar within " + PaperBox.F(PlacingRun3Rules.EdgeBand) + " mm of the wall " + (PlacingRun3Rules.EdgeSide(items[e], wall) > 0 ? "top" : "bottom")
+                        + ", label not in that band: " + (ok ? "moves there (" + cand.Item1.Count + " labels move, longest " + PaperBox.F(r.LongestLeader) + " mm)"
+                        : "stays (the band has no room without an overlap, crossing or long leader: overlaps " + r.Overlaps + ", crossings " + r.LeaderCrossings + ", long leaders " + r.LongLeaders + ")"));
+                    if (!ok) continue;
+                    best = cand;
+                    edgeAccepted++;
+                }
+                CalloutLayoutResult partial = best.Item3;
+                List<double[]> partialAt = best.Item2;
+                log("callouts, moving only " + best.Item1.Count + " labels (" + string.Join(", ", best.Item1.Select(i => items[i].Label)) + "): overlaps=" + partial.Overlaps
                     + " crossings=" + partial.LeaderCrossings + " throughLabels=" + partial.LeadersThroughLabels + " longest=" + PaperBox.F(partial.LongestLeader) + "mm over"
                     + PaperBox.F(PlacingRun3Rules.MaxLeader) + "mm=" + partial.LongLeaders + "; full re-plan overlaps=" + fit.Overlaps + " crossings=" + fit.LeaderCrossings);
-                bool usePartial = CalloutLayout.Rank(partial) <= CalloutLayout.Rank(fit);
+                // The full re-plan moves every label: only when moving a few cannot clear the overlaps.
+                bool usePartial = partial.Overlaps == 0 || CalloutLayout.Rank(partial) <= CalloutLayout.Rank(fit);
                 List<double[]> use = usePartial ? partialAt : fitAt;
                 for (int i = 0; i < items.Count; i++) { items[i].X = use[i][0]; items[i].Y = use[i][1]; }
                 if (usePartial) fit = partial;
-                log("callouts: " + (usePartial ? "only the clashing labels move" : "the full re-plan is better"));
+                log("callouts: " + (usePartial ? "only these labels move" : "the full re-plan is better"));
             }
             log("callouts now: overlaps=" + now.Overlaps + " crossings=" + now.LeaderCrossings + " throughLabels=" + now.LeadersThroughLabels
                 + " longest=" + PaperBox.F(now.LongestLeader) + "mm over" + PaperBox.F(PlacingRun3Rules.MaxLeader) + "mm=" + now.LongLeaders);
-            if (now.Overlaps == 0 && CalloutLayout.Rank(now) <= CalloutLayout.Rank(fit))
+            if (now.Overlaps == 0 && edgeAccepted == 0 && CalloutLayout.Rank(now) <= CalloutLayout.Rank(fit))
             {
                 // Idempotent: a new plan that is no better must not undo an accepted placement.
                 log("callouts: the new plan is no better than the current one, labels stay where they are");
@@ -1632,8 +2081,7 @@ namespace TeklaExtractor.Services
                 if (obstacles.Any(o => Hit(bi, o)))
                 {
                     CalloutItem c = items[i];
-                    List<double[]> all = PlacingRun3Rules.CalloutSpots(c, wall, bands, 2.0).Concat(PlacingRun3Rules.InsideSpots(c, wall, segments, 2.0))
-                        .Concat(PlacingRun3Rules.NudgeSpots(currentOf[c], 6.0, 1.0).Where(p => PlacingRun3Rules.ClearOfBars(c, p, wall, segments))).ToList();
+                    List<double[]> all = Spots(c);
                     List<double[]> free = all.Where(p => !obstacles.Any(o => Hit(BoxAt(c, p), o))).ToList();
                     log("  " + c.Label + " tip " + PaperBox.F(c.TipX) + "," + PaperBox.F(c.TipY) + ": " + all.Count + " spots, " + free.Count + " clear of obstacles"
                         + (free.Count == 0 ? "" : ", nearest clear " + string.Join(" ", free.OrderBy(p => Math.Abs(p[0] - c.TipX) + Math.Abs(p[1] - c.TipY)).Take(3)
@@ -1641,6 +2089,8 @@ namespace TeklaExtractor.Services
                 }
             }
             if (fit.Overlaps > 0) throw new InvalidOperationException("callout labels would overlap (" + fit.Overlaps + ")");
+            int stillOut = items.Count(c => !PlacingRun3Rules.InEdgeBand(c, new[] { c.X, c.Y }, wall));
+            if (stillOut > 0) reviews.Add(stillOut + " callouts of bars near the wall top or bottom could not go in that band");
             if (fit.LongLeaders > 0) reviews.Add(fit.LongLeaders + " callout leaders longer than " + PaperBox.F(PlacingRun3Rules.MaxLeader) + " mm");
             if (fit.LeaderCrossings > 0) reviews.Add(fit.LeaderCrossings + " callout leaders cross");
             return callouts;
@@ -2094,11 +2544,57 @@ namespace TeklaExtractor.Services
             if (tb > 0) problems.Add(tb + " bent-bar callouts still show the count instead of T. & B.");
             int faces = FaceLabels(model, drawing, page, page.Front(), true, null);
             if (faces > 0) problems.Add(faces + " face names missing or off");
+            int hiddenOff = HiddenBars(page, page.Front(), true, null);
+            if (hiddenOff > 0) problems.Add(hiddenOff + " cut-view bars still hide the bars behind them");
             int texts = TextSizes(page, page.Front(), true, null);
             if (texts > 0) problems.Add(texts + " objects with text heights off Rev 2");
             problems.AddRange(CheckNotes(drawing.GetSheet(), frame, boxes));
             log("check " + when + ": " + (problems.Count == 0 ? "ok (" + k + " kept, " + l + " outline)" : string.Join("; ", problems)));
             if (problems.Count > 0) throw new InvalidOperationException(string.Join("; ", problems));
+        }
+
+        /// <summary>
+        /// 2g: in every view but the elevation, bars hidden behind other bars print dashed
+        /// (HideLinesHiddenByReinforcement = false), as Rev 2. Returns how many bars still hide them; sets them unless
+        /// <paramref name="dry"/>. The attributes property is re-declared per bar class, so it is found by reflection
+        /// from the bar's own type down (GetProperty("Attributes") is ambiguous, hidden report 2026-12-08 17:49).
+        /// </summary>
+        private static int HiddenBars(Page page, string front, bool dry, Action<string> log)
+        {
+            int count = 0;
+            foreach (KeyValuePair<string, View> kv in page.ViewObjects.Where(k => k.Key != front))
+            {
+                int view = 0;
+                DrawingObjectEnumerator en = kv.Value.GetAllObjects();
+                while (en.MoveNext())
+                {
+                    if (!(en.Current is ReinforcementBase bar)) continue;
+                    System.Reflection.PropertyInfo prop = OwnProperty(bar.GetType(), "Attributes");
+                    object a = prop?.GetValue(bar, null);
+                    System.Reflection.PropertyInfo hide = a == null ? null : OwnProperty(a.GetType(), "HideLinesHiddenByReinforcement");
+                    if (hide == null || !(hide.GetValue(a, null) is bool on) || !on) continue;
+                    count++;
+                    view++;
+                    if (dry) continue;
+                    hide.SetValue(a, false, null);
+                    if (!prop.CanWrite) throw new InvalidOperationException("bar attributes cannot be set on " + kv.Key);
+                    prop.SetValue(bar, a, null);
+                    if (!bar.Modify()) throw new InvalidOperationException("Tekla refused the hidden line setting on a bar in " + kv.Key);
+                }
+                if (view > 0) log?.Invoke(kv.Key + ": " + view + " bars hide the bars behind them" + (dry ? "" : " (now drawn dashed)"));
+            }
+            log?.Invoke("cut-view bars hiding the bars behind them: " + count + (dry ? "" : " (changed)"));
+            return count;
+        }
+
+        private static System.Reflection.PropertyInfo OwnProperty(Type type, string name)
+        {
+            for (Type t = type; t != null; t = t.BaseType)
+            {
+                System.Reflection.PropertyInfo p = t.GetProperty(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly);
+                if (p != null) return p;
+            }
+            return null;
         }
 
         /// <summary>Arial red at the Rev 2 annotation height (<see cref="TextRules.AnnotationMm"/>).</summary>

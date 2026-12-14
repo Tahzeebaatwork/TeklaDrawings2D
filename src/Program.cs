@@ -119,7 +119,7 @@ namespace TeklaExtractor
                 && !HasFlag(args, "--placing-pdf")
                 && !HasFlag(args, "--probe-selected")
                 && !HasFlag(args, "--probe-page")
-                && !HasFlag(args, "--placing-cut-test") && !HasFlag(args, "--placing-hidden-report");
+                && !HasFlag(args, "--placing-cut-test") && !HasFlag(args, "--placing-hidden-report") && !HasFlag(args, "--placing-tag-test") && !HasFlag(args, "--placing-dimmark-test");
 
             if (pdfOnly && !wantDrawings && !extractOnly && !wantDeep && !wantCorrect && !wantFloorWise && !wantGad && !wantCastUnits && !wantDrawingQa && !wantShop && !wantInventory && !wantCivil)
             {
@@ -182,6 +182,10 @@ namespace TeklaExtractor
             if (HasFlag(args, "--placing-cut-test"))
                 return PlacingRun3.CutTest(tekla, FlagValue(args, "--mark"), FlagValue(args, "--x"),
                     Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"), HasFlag(args, "--flip"));
+            if (HasFlag(args, "--placing-tag-test"))
+                return PlacingRun3.TagTest(tekla, FlagValue(args, "--mark"), Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"), HasFlag(args, "--keep-open"));
+            if (HasFlag(args, "--placing-dimmark-test"))
+                return PlacingRun3.DimMarkTest(tekla, FlagValue(args, "--mark"), FlagValue(args, "--bar"), Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"), HasFlag(args, "--keep-open"), HasFlag(args, "--stock"), FlagValue(args, "--preset"));
             if (HasFlag(args, "--placing-hidden-report"))
                 return PlacingHidden.Report(FlagValue(args, "--mark"), Path.Combine(baseDir, "Export", "CivilDrawings", "new with macros", "PDF"));
             if (HasFlag(args, "--placing-pdf"))
