@@ -15,6 +15,8 @@ namespace TeklaExtractor.Services
 	public static class AntiCollisionEngine
 	{
 		public const int MaxSteps = 3;
+		/// <summary>Old "n@s=total" text from bar count + first spacing. Off: spacing now comes from the rebar chains.</summary>
+		public static bool EmitSpacingText = false;
 		public const double GapPaperMm = 2.5 + 1.5;
 
 		public struct PlaceResult
@@ -126,7 +128,7 @@ namespace TeklaExtractor.Services
 				int bars = 0;
 				try { bars = g.GetNumberOfRebars(); } catch { }
 				double spacing = FirstSpacing(g);
-				if (bars >= 2 && spacing >= 1.0)
+				if (EmitSpacingText && bars >= 2 && spacing >= 1.0)
 				{
 					int gaps = bars - 1;
 					string spacingText = gaps.ToString(CultureInfo.InvariantCulture)

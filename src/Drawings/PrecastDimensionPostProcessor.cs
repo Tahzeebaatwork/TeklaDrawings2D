@@ -2711,6 +2711,27 @@ public partial class PrecastDimensionPostProcessor
 		return chosen;
 	}
 
+	/// <summary>Logs object counts by type in a view, e.g. to see whether the macro made rebar dimension marks.</summary>
+	private static void LogNativeInventory(View view, string label)
+	{
+		if (view == null) { Console.WriteLine("[native-inv] " + label + ": no view"); return; }
+		var counts = new SortedDictionary<string, int>();
+		try
+		{
+			DrawingObjectEnumerator en = view.GetAllObjects();
+			while (en != null && en.MoveNext())
+			{
+				if (en.Current == null) continue;
+				string k = en.Current.GetType().Name;
+				counts[k] = counts.TryGetValue(k, out int c) ? c + 1 : 1;
+			}
+		}
+		catch (Exception ex) { Console.WriteLine("[native-inv] " + label + ": " + ex.Message); }
+		var parts = new List<string>();
+		foreach (var kv in counts) parts.Add(kv.Key + "=" + kv.Value.ToString(CultureInfo.InvariantCulture));
+		Console.WriteLine("[native-inv] " + label + " (" + (view.Name ?? "") + "): " + string.Join(" ", parts));
+	}
+
 	private static int CountStraightDimensionSets(View view)
 	{
 		if (view == null) return 0;
@@ -3190,6 +3211,104 @@ public partial class PrecastDimensionPostProcessor
 		AssertSheetBoundsTimed(sheet, sheetW, sheetH, bomLeft, front, viewScale, part);
 	}
 
+	/// <summary>Sheet box of a view including its dimensions and marks (Tekla view AABB), or null.</summary>
+	private static AABB PlacingViewBox(View v)
+	{
+		if (v == null) return null;
+		try
+		{
+			AABB box = (v as IAxisAlignedBoundingBox)?.GetAxisAlignedBoundingBox();
+			if (box == null || box.MinPoint == null || box.MaxPoint == null) return null;
+			if (box.MaxPoint.X - box.MinPoint.X < 1.0) return null;
+			return box;
+		}
+		catch { return null; }
+	}
+
+	private static string BoxText(AABB b)
+	{
+		if (b == null) return "?";
+		return b.MinPoint.X.ToString("0.#", CultureInfo.InvariantCulture) + ".." + b.MaxPoint.X.ToString("0.#", CultureInfo.InvariantCulture)
+			+ " x " + b.MinPoint.Y.ToString("0.#", CultureInfo.InvariantCulture) + ".." + b.MaxPoint.Y.ToString("0.#", CultureInfo.InvariantCulture);
+	}
+
+	private static bool MoveViewX(View v, double dx)
+	{
+		if (v == null || Math.Abs(dx) < 0.01) return true;
+		try
+		{
+			Point o = v.Origin;
+			v.Origin = new Point(o.X + dx, o.Y, o.Z);
+			return v.Modify();
+		}
+		catch { return false; }
+	}
+
+	/// <summary>
+	/// After all placing dimensions exist: if TOP IN FORM (with its chains) and VIEW A (with its chains) overlap,
+	/// first move VIEW A right up to the BOM, then TOP IN FORM (and END 2 under it) left up to the sheet border.
+	/// Generic: uses the real view boxes, no per-wall numbers. Logs what is left if the sheet is too narrow.
+	/// </summary>
+	/// <summary>Deletes every mark (MarkBase: rebar marks, merged mark sets) in a view and logs the counts by type.</summary>
+	private static void PurgeMarksInView(View view, string label)
+	{
+		if (view == null) return;
+		var doomed = new List<DrawingObject>();
+		var types = new SortedDictionary<string, int>();
+		try
+		{
+			DrawingObjectEnumerator en = view.GetAllObjects();
+			while (en != null && en.MoveNext())
+			{
+				if (!(en.Current is MarkBase m)) continue;
+				doomed.Add(m);
+				string k = m.GetType().Name;
+				types[k] = types.TryGetValue(k, out int c) ? c + 1 : 1;
+			}
+		}
+		catch (Exception ex) { Console.WriteLine("[place-x] " + label + " mark scan: " + ex.Message); }
+		int removed = 0;
+		foreach (DrawingObject o in doomed) { try { if (o.Delete()) removed++; } catch { } }
+		var parts = new List<string>();
+		foreach (var kv in types) parts.Add(kv.Key + "=" + kv.Value.ToString(CultureInfo.InvariantCulture));
+		Console.WriteLine("[place-x] " + label + " final mark purge removed=" + removed.ToString(CultureInfo.InvariantCulture)
+			+ "/" + doomed.Count.ToString(CultureInfo.InvariantCulture) + (parts.Count > 0 ? " (" + string.Join(" ", parts) + ")" : ""));
+	}
+
+	private void ResolvePlacingViewOverlap(View front, View section, View bottom, double sheetWidth, double bomLeft)
+	{
+		const double gap = 4.0;
+		AABB f = PlacingViewBox(front), s = PlacingViewBox(section);
+		if (f == null || s == null) { Console.WriteLine("[Overlap] skip: view box unknown front=" + BoxText(f) + " viewA=" + BoxText(s)); return; }
+		bool yHit = f.MinPoint.Y < s.MaxPoint.Y && s.MinPoint.Y < f.MaxPoint.Y;
+		double need = f.MaxPoint.X + gap - s.MinPoint.X;
+		Console.WriteLine("[Overlap] TOP IN FORM " + BoxText(f) + " | VIEW A " + BoxText(s) + " need=" + need.ToString("0.#", CultureInfo.InvariantCulture) + " yHit=" + yHit);
+		if (!yHit || need <= 0.0) return;
+		double bom = bomLeft > 1.0 ? bomLeft : BomFallbackLeft;
+		double availR = Math.Max(0.0, bom - gap - s.MaxPoint.X);
+		double moveA = Math.Min(need, availR);
+		if (moveA > 0.0 && MoveViewX(section, moveA)) need -= moveA;
+		else moveA = 0.0;
+		double moveF = 0.0;
+		if (need > 0.0)
+		{
+			double left = f.MinPoint.X;
+			AABB b = PlacingViewBox(bottom);
+			if (b != null) left = Math.Min(left, b.MinPoint.X); // END 2 stays aligned under TOP IN FORM
+			double availL = Math.Max(0.0, left - (SheetBorderMarginMm + gap));
+			moveF = Math.Min(need, availL);
+			if (moveF > 0.0 && MoveViewX(front, -moveF))
+			{
+				MoveViewX(bottom, -moveF);
+				need -= moveF;
+			}
+			else moveF = 0.0;
+		}
+		Console.WriteLine("[Overlap] moved VIEW A +" + moveA.ToString("0.#", CultureInfo.InvariantCulture) + " TOP IN FORM/END 2 -" + moveF.ToString("0.#", CultureInfo.InvariantCulture)
+			+ (need > 0.5 ? " WARN still overlapping by " + need.ToString("0.#", CultureInfo.InvariantCulture) + " mm (sheet too narrow: needs page split)" : " ok")
+			+ " now TOP IN FORM " + BoxText(PlacingViewBox(front)) + " | VIEW A " + BoxText(PlacingViewBox(section)));
+	}
+
 	private void AssertSheetBoundsTimed(ContainerView sheet, double sheetW, double sheetH, double bomLeft, View front, int viewScale, Tekla.Structures.Model.Part part)
 	{
 		_lastBboxFailures.Clear();
@@ -3380,6 +3499,7 @@ public partial class PrecastDimensionPostProcessor
 			}
 		}
 		catch { }
+		if (_inPlacingSheet && !PlacingOwnViewTitles) return; // placing sheet: Tekla's own view title only
 		if (count != 1)
 			failures?.Add("BBOX_FAIL TOP IN FORM count=" + count.ToString(CultureInfo.InvariantCulture) + " (expected 1)");
 		if (!ok)
@@ -8234,10 +8354,16 @@ public partial class PrecastDimensionPostProcessor
 	/// W10-175 - 2 target = macros-style (screenshot 2): dense END 2 dims kept, views NOT overlapping,
 	/// TOP IN FORM gets 2-tier dims, everything packed inside sheet bbox. Never stack VIEW A on END 2.
 	/// </summary>
+	/// <summary>Page-1 style overall/opening tiers on the rebar TOP IN FORM. Off: engineer rebar page has only rebar chains.</summary>
+	public static bool PlacingTopInFormTwoTier = false;
+	/// <summary>Old plain-text rebar callouts on TOP IN FORM. Off: rebar marks with leaders are made in RebuildPlacingElevation.</summary>
+	public static bool PlacingTextCallouts = false;
+
 	public void CleanPlacing(Drawing drawing)
 	{
 		if (drawing == null) return;
 		_combineMin = 2;
+		_inPlacingSheet = true;
 		try
 		{
 			CleanPlacingCore(drawing);
@@ -8245,7 +8371,30 @@ public partial class PrecastDimensionPostProcessor
 		finally
 		{
 			_combineMin = 99;
+			_inPlacingSheet = false;
 		}
+	}
+
+	/// <summary>
+	/// Rebar placing sheet (page 2): engineer shows ONE title per view (Tekla's own underlined view label).
+	/// Our extra "TITLE\n1:75" texts duplicated it (step27), so they are off on this sheet only; page 1 unchanged.
+	/// </summary>
+	private static readonly bool PlacingOwnViewTitles = false;
+	private static bool _inPlacingSheet;
+
+	/// <summary>
+	/// The Sync*Label methods also DELETE stale title texts left by the view template. step28 skipped them
+	/// completely: a stale text stayed, the view box blew up (TOP IN FORM box 5075..28822) and the views were
+	/// moved off the sheet. Keep the clean-up, skip only our own new title.
+	/// </summary>
+	private static void RemoveStaleTitleTexts(View view, params string[] patterns)
+	{
+		if (view == null) return;
+		foreach (string p in patterns)
+		{
+			try { RemoveTextsMatching(view, p); } catch { }
+		}
+		Console.WriteLine("[Placing] stale title texts removed (own title off) view=" + (view.Name ?? ""));
 	}
 
 	private void CleanPlacingCore(Drawing drawing)
@@ -8292,6 +8441,10 @@ public partial class PrecastDimensionPostProcessor
 			Console.WriteLine("[Placing] native dims elev=" + elevNative.ToString(CultureInfo.InvariantCulture)
 				+ " END2=" + endNative.ToString(CultureInfo.InvariantCulture)
 				+ " VIEW_A=" + secNative.ToString(CultureInfo.InvariantCulture));
+			// Native inventory (before any cleanup): which object types the PG2 macro left in each view.
+			LogNativeInventory(front, "TOP IN FORM");
+			LogNativeInventory(bottom, "END 2");
+			LogNativeInventory(section, "VIEW A");
 			var swSnap = System.Diagnostics.Stopwatch.StartNew();
 			LogPlacingSnapshot(drawing, sheet, front, section, bottom, otherViews);
 			swSnap.Stop();
@@ -8373,14 +8526,18 @@ public partial class PrecastDimensionPostProcessor
 					CombineNativeChains(front, _combineMin);
 					PlacingStageAudit.RecordStage("03_stations", drawing, sheet, front, bottom, section, _handler);
 					beat.Phase("CleanPlacing.tiers", 4, 8);
-					PlacePlacingTwoTierElevDims(front, elevAxis, elevBuckets, scale, sheet, bomLeft, part, skipOverall: placementSpansPanel);
+					if (PlacingTopInFormTwoTier)
+						PlacePlacingTwoTierElevDims(front, elevAxis, elevBuckets, scale, sheet, bomLeft, part, skipOverall: placementSpansPanel);
+					else
+						Console.WriteLine("[place-c] TOP IN FORM 2-tier skipped (rebar page uses perimeter rebar chains)");
 					SealView(front, modelLen, scale, sheetHeight, bomLeft);
 				}
 				else
 				{
 					PlacingStageAudit.RecordStage("03_stations", drawing, sheet, front, bottom, section, _handler);
 				}
-				SyncTopInFormLabel(front, elevAxis, scale);
+				if (PlacingOwnViewTitles) SyncTopInFormLabel(front, elevAxis, scale);
+				else RemoveStaleTitleTexts(front, "TOP IN FORM", "IN FORM");
 				ReportUnresolvedMarks(front);
 				elevDims = CountStraightDimensionSets(front);
 				Console.WriteLine("[Placing] TOP IN FORM 2-tier dims=" + elevDims.ToString(CultureInfo.InvariantCulture)
@@ -8421,12 +8578,14 @@ public partial class PrecastDimensionPostProcessor
 			RebuildFromModel(bottom, section, front, sheet, part, scale, scaleReason, apply: true);
 			if (bottom != null)
 			{
-				SyncViewScaleLabel(bottom, part, "END 2", scale);
+				if (PlacingOwnViewTitles) SyncViewScaleLabel(bottom, part, "END 2", scale);
+				else RemoveStaleTitleTexts(bottom, "END 2", "VIEW VIEW", "1:??", "1: ?", "VIEW END 2");
 				ReportUnresolvedMarks(bottom);
 			}
 			if (section != null)
 			{
-				SyncViewScaleLabel(section, part, "VIEW A", scale);
+				if (PlacingOwnViewTitles) SyncViewScaleLabel(section, part, "VIEW A", scale);
+				else RemoveStaleTitleTexts(section, "VIEW A", "VIEW VIEW", "1:??", "1: ?", "VIEW VIEW A");
 				ReportUnresolvedMarks(section);
 			}
 
@@ -8453,7 +8612,10 @@ public partial class PrecastDimensionPostProcessor
 				RewriteCombinedStars(section, "placing section");
 				PlacingStageAudit.RecordStage("07_combine", drawing, sheet, front, bottom, section, _handler);
 				beat.Phase("CleanPlacing.rebar", 8, 8);
-				AntiCollisionEngine.PlaceRebarRuns(front, part, scale, CollectMarkTexts(front));
+				if (PlacingTextCallouts)
+					AntiCollisionEngine.PlaceRebarRuns(front, part, scale, CollectMarkTexts(front));
+				else
+					Console.WriteLine("[place-m] text callouts off (TOP IN FORM uses rebar marks with leaders)");
 				PlacingStageAudit.RecordStage("08_rebar", drawing, sheet, front, bottom, section, _handler);
 				var placingViews = new List<View> { front, bottom, section };
 				if (otherViews != null) placingViews.AddRange(otherViews);
@@ -8474,6 +8636,12 @@ public partial class PrecastDimensionPostProcessor
 			ApplyFontToStraightSets(section);
 			PlacingStageAudit.RecordStage("09_bbs", drawing, sheet, front, bottom, section, _handler);
 			beat.Phase("CleanPlacing.commit", 8, 8);
+			// Engineer END view and A-A/B-B carry no rebar marks (only chains and their tags). Tekla re-creates its
+			// automatic view marks once the drawing is shown in the editor (09-Dec step19/20: a column of merged
+			// marks under VIEW A), so they are removed last, right before the layout check and save.
+			PurgeMarksInView(section, "VIEW A");
+			PurgeMarksInView(bottom, "END 2");
+			ResolvePlacingViewOverlap(front, section, bottom, sheetWidth, bomLeft);
 			AssertSheetBounds(sheet, sheetWidth, sheetHeight, bomLeft, front, scale, part);
 
 			using (StageTimer.Start("CommitChanges+Save", StageTimer.Sheet))
